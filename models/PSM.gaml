@@ -179,7 +179,135 @@ global {
 	int phantom_nb <- 1;
 	int bot_nb <- 80;
 
+	// >>> MODUŁ 5c, decyzja W-k a (S, 4.12.2026): liczba botów z wzoru odwiedzin SIPD (jak visit_counts w porcie) <<<
+	// s_g = min(1, share × S(m) × H_g(h) × G_g(dzień, h) × W_g(Ta) × W_stay,g(Ta) × D_g(h)); bot_nb = pula × s
+	// "fixed" = bot_nb jak dotąd (domyślnie)
+	string bot_count_mode <- "fixed";       // "fixed" | "visit" | "population"
+	// population (uwaga S 4.12): obecni = Σ_g mieszkańcy_g × visit_catchment_share × p_dnia,g × S(m)/średnia S
+	// × F_g(h) / Σ_okna F_g × pobyt [h]; F = H × G × D; boty 1:1 (stres zależy od rzeczywistej gęstości)
+	int visit_population <- 0;              // < 65 lat w izochronie 1200 m (0 = z visit_park)
+	int visit_population_older <- 0;        // 65+ w izochronie 900 m (spis 2021)
+	float visit_catchment_share <- 1.0;     // udział mieszkańców chodzących do tego parku (model Huffa)
+	float visit_rate_day_regular <- 0.135;  // GUS BCL 2023
+	float visit_rate_day_older <- 0.254;
+	float visit_stay_min <- 25.0;           // średni pobyt w parku (min)
+	map<string, list<int>> visit_pop_park <- ["staszica"::[27415, 3716], "poludniowy"::[23056, 4483],
+		"grabiszynski"::[14836, 2899], "szczytnicki"::[22063, 4827], "zachodni"::[24459, 6813]];
+	int visit_pool <- 400;
+	float visit_present_share <- 0.25;
+	float visit_hour <- 10.0;
+	int visit_month <- 7;
+	int visit_weekday <- 2;                 // 0 = poniedziałek; 5, 6 = wolne
+	float visit_older_pool_share <- 0.2;
+	string visit_park <- "";                // W-r: staszica / poludniowy / grabiszynski / szczytnicki / zachodni
+	list<float> visit_month_factors <- [0.4, 0.45, 0.7, 0.95, 1.05, 1.0, 1.0, 1.0, 0.9, 0.75, 0.5, 0.4];
+	list<float> visit_hour_factors <- [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 0.9,
+		0.7, 0.7, 0.8, 0.9, 1.0, 1.0, 0.9, 0.7, 0.5, 0.3, 0.1, 0.0];
+	list<float> visit_hour_factors_older <- [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.3, 0.6, 0.9, 1.0, 1.0, 0.9,
+		0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0];
+	bool visit_avail_on <- true;
+	list<float> visit_avail_adult_workday <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.3, 0.3, 0.3, 0.3,
+		0.3, 0.3, 0.3, 0.3, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+	float visit_t_air <- -999.0;            // −999 = bez pogody (w porcie None)
+	float visit_t_typ <- -999.0;
+	float visit_cold_slope <- 0.016;
+	float visit_heat_t <- 25.0;
+	float visit_heat_slope <- 0.03;
+	float visit_heat_slope_older <- 0.06;
+	bool visit_stay_heat_on <- true;
+	float visit_stay_heat_slope <- 0.03;
+	float visit_stay_heat_slope_older <- 0.06;
+	bool visit_dark_on <- false;
+	float visit_dark_d <- 0.62;
+	map<string, float> visit_older_share_park <- ["staszica"::0.290, "poludniowy"::0.362, "grabiszynski"::0.365,
+		"szczytnicki"::0.378, "zachodni"::0.413];
+	list<list<float>> visit_sun_15 <- [[7.188, 7.825, 16.192, 16.829], [6.54, 7.112, 17.092, 17.665], [5.589, 6.138, 17.912, 18.461],
+		[5.397, 5.98, 19.757, 20.34], [4.366, 5.044, 20.554, 21.232], [3.823, 4.6, 21.13, 21.907],
+		[4.148, 4.884, 21.038, 21.774], [4.999, 5.621, 20.271, 20.892], [5.865, 6.421, 19.153, 19.71],
+		[6.666, 7.222, 18.028, 18.583], [6.517, 7.125, 16.1, 16.707], [7.151, 7.812, 15.753, 16.414]];
+
+	float visit_dark (float t, float d) {
+		list<float> sn <- visit_sun_15[(visit_month - 1) mod 12];
+		if (sn[1] <= t and t <= sn[2]) { return 1.0; }
+		if (sn[2] < t and t < sn[3]) { return 1.0 - (1.0 - d) * (t - sn[2]) / (sn[3] - sn[2]); }
+		if (sn[0] < t and t < sn[1]) { return d + (1.0 - d) * (t - sn[0]) / (sn[1] - sn[0]); }
+		return d;
+	}
+
+	float visit_w (float x, bool older) {
+		float heat <- older ? visit_heat_slope_older : visit_heat_slope;
+		return max([0.05, 1.0 - visit_cold_slope * max([0.0, 20.0 - x])]) * max([0.05, 1.0 - heat * max([0.0, x - visit_heat_t])]);
+	}
+
+	float visit_avail (bool older, int hh) {
+		return (visit_avail_on and (visit_weekday mod 7) < 5 and !older) ? visit_avail_adult_workday[hh] : 1.0;
+	}
+
+	float visit_share (bool older, bool population) {
+		float t <- visit_hour - 24.0 * floor(visit_hour / 24.0);
+		int h <- int(t);
+		list<float> hours <- older ? visit_hour_factors_older : visit_hour_factors;
+		float f <- visit_month_factors[(visit_month - 1) mod 12] * hours[h] * visit_avail(older, h);
+		if (population) {
+			f <- visit_month_factors[(visit_month - 1) mod 12] / (sum(visit_month_factors) / 12.0) * hours[h] * visit_avail(older, h);
+			float den <- 0.0;
+			loop j from: 0 to: 63 {
+				int hj <- int(6.0 + (j + 0.5) / 4.0);
+				den <- den + hours[hj] * visit_avail(older, hj);
+			}
+			den <- den / 4.0;
+			f <- den > 0 ? f / den : 0.0;
+		}
+		if (visit_t_air > -998.0 and visit_t_typ > -998.0) {
+			f <- f * visit_w(visit_t_air, older) / visit_w(visit_t_typ, older);
+			if (visit_stay_heat_on) {
+				float ks <- older ? visit_stay_heat_slope_older : visit_stay_heat_slope;
+				f <- f * max([0.3, 1.0 - ks * max([0.0, visit_t_air - visit_heat_t])]) / max([0.3, 1.0 - ks * max([0.0, visit_t_typ - visit_heat_t])]);
+			}
+		}
+		if (visit_dark_on) {
+			float a <- 0.0; float b <- 0.0;
+			loop j from: 0 to: 63 {
+				float x <- 6.0 + (j + 0.5) / 4.0;
+				a <- a + hours[int(x)] * visit_avail(older, int(x));
+				b <- b + hours[int(x)] * visit_avail(older, int(x)) * visit_dark(x, visit_dark_d);
+			}
+			f <- f * visit_dark(t, visit_dark_d) * (b > 0 ? a / b : 1.0);
+		}
+		if (population) { return f * visit_stay_min / 60.0; }
+		return min([1.0, visit_present_share * f]);
+	}
+
+	action visit_bot_count {
+		if !(bot_count_mode in ["fixed", "visit", "population"]) { error "bot_count_mode: fixed / visit / population, nie " + bot_count_mode; }
+		loop v over: [visit_rate_day_regular, visit_rate_day_older, visit_catchment_share] {
+			if (v < 0 or v > 1) { error "visit_rate_day_*, visit_catchment_share w [0, 1]: " + v; }
+		}
+		if (visit_stay_min <= 0 or visit_population < 0 or visit_population_older < 0) { error "visit_stay_min > 0, visit_population(_older) >= 0"; }
+		if (length(visit_month_factors) != 12 or length(visit_hour_factors) != 24 or length(visit_hour_factors_older) != 24
+			or length(visit_avail_adult_workday) != 24) { error "visit_*: tabele 12 miesięcy i 24 godzin"; }
+		if !(visit_present_share > 0 and visit_present_share <= 1) or visit_pool < 0 { error "visit_present_share w (0, 1], visit_pool >= 0"; }
+		if !(visit_dark_d > 0 and visit_dark_d <= 1) { error "visit_dark_d w (0, 1]"; }
+		string pk <- lower_case(visit_park);
+		if (pk != "" and !(visit_older_share_park contains_key pk)) { error "visit_park: staszica / poludniowy / grabiszynski / szczytnicki / zachodni, nie " + visit_park; }
+		float old_sh <- pk != "" ? visit_older_share_park[pk] : visit_older_pool_share;
+		int n_old <- 0; int n_reg <- 0;
+		if (bot_count_mode = "population") {
+			int pop <- visit_population; int pop_old <- visit_population_older;
+			if (pk != "" and pop = 0 and pop_old = 0) { pop <- visit_pop_park[pk][0]; pop_old <- visit_pop_park[pk][1]; }
+			n_reg <- int(floor(pop * visit_catchment_share * visit_rate_day_regular * visit_share(false, true) + 0.5));
+			n_old <- int(floor(pop_old * visit_catchment_share * visit_rate_day_older * visit_share(true, true) + 0.5));
+		} else {
+			n_old <- int(floor(visit_pool * old_sh * visit_share(true, false) + 0.5));
+			n_reg <- int(floor(visit_pool * (1.0 - old_sh) * visit_share(false, false) + 0.5));
+		}
+		bot_nb <- n_reg + n_old;
+		if (bot_nb > 0) { bot_older_share <- min([1.0 - bot_run_share - bot_bike_share, n_old / bot_nb]); }
+		write "W-k: boty " + bot_nb + " (zwykli " + n_reg + ", starsi " + n_old + ")";
+	}
+
     init {
+    	if (bot_count_mode != "fixed") { do visit_bot_count(); }
     	if (season = "winter") {
     		// Z6: zimą krzewy liściaste nie zasłaniają (atrybut leaf_cycle w SHP przeszkód, jak w OSM)
     		create obstacle from: shape_file_obstacles with: [leaf::string(read("leaf_cycle"))];
@@ -806,6 +934,25 @@ experiment Hall  type: gui {
 	parameter "Rozglądanie się: amplituda (°)" var: scan_amp_deg category: "Percepcja";
 	parameter "Rozglądanie się: okres (s)" var: scan_period_s category: "Percepcja";
 	parameter "Pamięć widzianych osób (s)" var: memory_s category: "Percepcja";
+	parameter "Liczba botów: fixed / visit / population" var: bot_count_mode among: ["fixed", "visit", "population"] category: "Liczba botów (5c, W-k)";
+	parameter "Mieszkańcy < 65 w 1200 m" var: visit_population category: "Liczba botów (5c, W-k)";
+	parameter "Mieszkańcy 65+ w 900 m" var: visit_population_older category: "Liczba botów (5c, W-k)";
+	parameter "Udział mieszkańców chodzących do tego parku" var: visit_catchment_share category: "Liczba botów (5c, W-k)";
+	parameter "Spacer na dzień – < 65" var: visit_rate_day_regular category: "Liczba botów (5c, W-k)";
+	parameter "Spacer na dzień – 65+" var: visit_rate_day_older category: "Liczba botów (5c, W-k)";
+	parameter "Średni pobyt w parku (min)" var: visit_stay_min category: "Liczba botów (5c, W-k)";
+	parameter "Pula odwiedzających" var: visit_pool category: "Liczba botów (5c, W-k)";
+	parameter "Udział puli w parku (mnożniki = 1)" var: visit_present_share category: "Liczba botów (5c, W-k)";
+	parameter "Godzina scenariusza" var: visit_hour category: "Liczba botów (5c, W-k)";
+	parameter "Miesiąc" var: visit_month category: "Liczba botów (5c, W-k)";
+	parameter "Dzień tygodnia (0 = pon.)" var: visit_weekday category: "Liczba botów (5c, W-k)";
+	parameter "Park (udział starszych)" var: visit_park category: "Liczba botów (5c, W-k)";
+	parameter "Udział starszych w puli (bez parku)" var: visit_older_pool_share category: "Liczba botów (5c, W-k)";
+	parameter "Ta scenariusza (°C, −999 = bez pogody)" var: visit_t_air category: "Liczba botów (5c, W-k)";
+	parameter "Ta dnia typowego (°C)" var: visit_t_typ category: "Liczba botów (5c, W-k)";
+	parameter "Dostępność w dni robocze" var: visit_avail_on category: "Liczba botów (5c, W-k)";
+	parameter "Upał skraca pobyt" var: visit_stay_heat_on category: "Liczba botów (5c, W-k)";
+	parameter "Ciemność" var: visit_dark_on category: "Liczba botów (5c, W-k)";
 	parameter "Ciemność (widać tylko w kręgu lamp)" var: dark_on category: "Ciemność i sezon";
 	parameter "Plik lamp (SHP, punkty)" var: lamps_file category: "Ciemność i sezon";
 	parameter "Promień kręgu lampy (m)" var: lamp_radius category: "Ciemność i sezon";
