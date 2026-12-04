@@ -172,7 +172,149 @@ DEFAULTS = {
     # Z6: sezon
     "season": "summer",            # "winter": krzewy liściaste nie zasłaniają
     "bush_evergreen_share": 1.0,   # zimą: udział zasłaniających przeszkód bez właściwości leaf_cycle
+    # Moduł 5c, decyzja W-k a (S, 4.12.2026): PSM nie ma rotacji odwiedzających; liczba botów w scenariuszu =
+    # pula × oczekiwany udział w parku z tego samego wzoru co SIPD (5b/5c) dla danej godziny, miesiąca, dnia i pogody:
+    # s_g = min(1, share × S(m) × H_g(h) × G_g(dzień, h) × W_g(Ta) × W_stay,g(Ta) × D_g(h)), g = zwykli / starsi.
+    # "fixed" = bot_nb jak dotąd. Źródła wartości: jak w SIPD (doktorat/profile_agentow/szurlej_decyzja_o_wyjsciu_2026-12-02.md).
+    "bot_count_mode": "fixed",     # "fixed" | "visit" | "population"
+    # "population" (uwaga S 4.12: pula = mieszkańcy w izochronie 15 min, część przejmują inne parki): obecni o godzinie h
+    # = Σ_g mieszkańcy_g × visit_catchment_share × p_dnia,g × S(m)/średnia S × F_g(h) / Σ_okna 6–22 F_g × pobyt [h],
+    # F = H × G × D (D z normalizacją), pobyt skracany upałem (W_stay); boty 1:1 (stres zależy od rzeczywistej gęstości)
+    "visit_population": 0,         # mieszkańcy < 65 lat w izochronie sieciowej 1200 m (0 = z visit_park)
+    "visit_population_older": 0,   # mieszkańcy 65+ w izochronie 900 m (spis 2021; 0 = z visit_park)
+    "visit_catchment_share": 1.0,  # udział mieszkańców chodzących do TEGO parku (model Huffa; 1 = bez konkurencji)
+    "visit_rate_day_regular": 0.135,  # GUS BCL 2023: na spacerze danego dnia 20–59 lat (12–14%)
+    "visit_rate_day_older": 0.254,    # 65+
+    "visit_stay_min": 25.0,        # średni pobyt w parku (min); SIPD bank_mean_stay 1000 × 1,5 s; GUS: cały spacer ok. 83 min
+    "visit_pool": 400,             # pula potencjalnych odwiedzających (osoby) [założenie]
+    "visit_present_share": 0.25,   # udział puli w parku przy wszystkich mnożnikach = 1 (SIPD bank_present_share)
+    "visit_hour": 10.0,            # godzina scenariusza (czas lokalny)
+    "visit_month": 7,
+    "visit_weekday": 2,            # 0 = poniedziałek; 5, 6 = dzień wolny
+    "visit_older_pool_share": 0.2,  # udział starszych w puli (gdy visit_park pusty)
+    "visit_park": "",              # W-r: udział starszych wg parku (staszica / poludniowy / grabiszynski / szczytnicki / zachodni)
+    "visit_month_factors": [0.4, 0.45, 0.7, 0.95, 1.05, 1.0, 1.0, 1.0, 0.9, 0.75, 0.5, 0.4],
+    "visit_hour_factors": [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 0.9,
+                           0.7, 0.7, 0.8, 0.9, 1.0, 1.0, 0.9, 0.7, 0.5, 0.3, 0.1, 0.0],
+    "visit_hour_factors_older": [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.3, 0.6, 0.9, 1.0, 1.0, 0.9,
+                                 0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0],
+    "visit_avail_on": True,        # W-f: dorośli w dni robocze 8–16 h × 0,3 [założenie]
+    "visit_avail_adult_workday": [1.0] * 8 + [0.3] * 8 + [1.0] * 8,
+    # pogoda (gdy podane obie temperatury): f(Ta) / f(Ta dnia typowego), f = (1 − cold·max(0, 20 − Ta)) ×
+    # (1 − heat·max(0, Ta − 25)); cold 0,016/°C (Klimek i in. 2022), heat 0,03 / starsi 0,06 [założenie]
+    "visit_t_air": None,
+    "visit_t_typ": None,
+    "visit_cold_slope": 0.016,
+    "visit_heat_t": 25.0,
+    "visit_heat_slope": 0.03,
+    "visit_heat_slope_older": 0.06,
+    "visit_stay_heat_on": True,    # W-i (S): upał skraca cały pobyt, więc i obecność (W_stay, dolna granica 0,3)
+    "visit_stay_heat_slope": 0.03,
+    "visit_stay_heat_slope_older": 0.06,
+    "visit_dark_on": False,        # W-m, W-n: ciemność d = 0,62 w zmierzchu, normalizacja w obrębie dnia 6–22
+    "visit_dark_d": 0.62,
 }
+# Moduł 5c (W-r): udział starszych wśród spacerowiczów wg parku (spis 2021 + GUS BCL 2023;
+# skrypt doktorat/profile_agentow/wejscia_5c_wdrozenie/tabele_wejsciowe_5c.py), te same liczby co w SIPD
+VISIT_POP_PARK = {"staszica": (27415, 3716), "poludniowy": (23056, 4483), "grabiszynski": (14836, 2899),
+                  "szczytnicki": (22063, 4827), "zachodni": (24459, 6813)}   # (< 65 w 1200 m, 65+ w 900 m), tamże
+VISIT_OLDER_SHARE_PARK = {"staszica": 0.290, "poludniowy": 0.362, "grabiszynski": 0.365, "szczytnicki": 0.378,
+                          "zachodni": 0.413}
+# Wrocław, 15. dzień miesiąca, czas lokalny (NOAA): świt cywilny, wschód, zachód, zmierzch cywilny
+VISIT_SUN_15 = [(7.188, 7.825, 16.192, 16.829), (6.54, 7.112, 17.092, 17.665), (5.589, 6.138, 17.912, 18.461),
+                (5.397, 5.98, 19.757, 20.34), (4.366, 5.044, 20.554, 21.232), (3.823, 4.6, 21.13, 21.907),
+                (4.148, 4.884, 21.038, 21.774), (4.999, 5.621, 20.271, 20.892), (5.865, 6.421, 19.153, 19.71),
+                (6.666, 7.222, 18.028, 18.583), (6.517, 7.125, 16.1, 16.707), (7.151, 7.812, 15.753, 16.414)]
+
+
+def _visit_dark(t, d, month):
+    dw, sr, ss, dk = VISIT_SUN_15[(int(month) - 1) % 12]
+    if sr <= t <= ss:
+        return 1.0
+    if ss < t < dk:
+        return 1.0 - (1.0 - d) * (t - ss) / (dk - ss)
+    if dw < t < sr:
+        return d + (1.0 - d) * (t - dw) / (sr - dw)
+    return d
+
+
+def visit_counts(p):
+    """W-k: liczba botów (zwykli + starsi) z puli i oczekiwanego udziału w parku o godzinie visit_hour.
+    Zwraca słownik: n, n_regular, n_older, share_regular, share_older, older_pool_share."""
+    if p["bot_count_mode"] not in ("fixed", "visit", "population"):
+        raise ValueError("bot_count_mode: fixed / visit / population, nie %s" % p["bot_count_mode"])
+    for k in ("visit_rate_day_regular", "visit_rate_day_older", "visit_catchment_share"):
+        if not 0.0 <= float(p[k]) <= 1.0:
+            raise ValueError("%s w [0, 1]" % k)
+    if float(p["visit_stay_min"]) <= 0 or int(p["visit_population"]) < 0 or int(p["visit_population_older"]) < 0:
+        raise ValueError("visit_stay_min > 0, visit_population(_older) >= 0")
+    for k, n in (("visit_month_factors", 12), ("visit_hour_factors", 24), ("visit_hour_factors_older", 24),
+                 ("visit_avail_adult_workday", 24)):
+        if len(p[k]) != n or any(x < 0 for x in p[k]):
+            raise ValueError("%s: %d nieujemnych wartości" % (k, n))
+    if not (0.0 < float(p["visit_present_share"]) <= 1.0) or int(p["visit_pool"]) < 0:
+        raise ValueError("visit_present_share w (0, 1], visit_pool >= 0")
+    if not (0.0 < float(p["visit_dark_d"]) <= 1.0):
+        raise ValueError("visit_dark_d w (0, 1]")
+    park = str(p["visit_park"] or "").lower()
+    if park and park not in VISIT_OLDER_SHARE_PARK:
+        raise ValueError("visit_park: %s, nie %s" % (" / ".join(VISIT_OLDER_SHARE_PARK), park))
+    old_sh = VISIT_OLDER_SHARE_PARK[park] if park else float(p["visit_older_pool_share"])
+    if not 0.0 <= old_sh <= 1.0:
+        raise ValueError("visit_older_pool_share w [0, 1]")
+    t = float(p["visit_hour"]) % 24.0
+    h = int(t)
+    month = int(p["visit_month"])
+    workday = int(p["visit_weekday"]) % 7 < 5
+    ta, tt = p["visit_t_air"], p["visit_t_typ"]
+    ta, tt = (None if ta in (None, "") else ta), (None if tt in (None, "") else tt)
+
+    def avail(older, hh):
+        return p["visit_avail_adult_workday"][hh] if (p["visit_avail_on"] and workday and not older) else 1.0
+
+    def share(older, population=False):
+        hours = p["visit_hour_factors_older"] if older else p["visit_hour_factors"]
+        mf = p["visit_month_factors"]
+        f = mf[(month - 1) % 12] * hours[h] * avail(older, h)
+        if population:                           # wejścia dnia rozłożone na godziny okna 6–22, sezon względem średniej
+            f = mf[(month - 1) % 12] / (sum(mf) / 12.0) * hours[h] * avail(older, h)
+            den = sum(hours[int(6.0 + (j + 0.5) / 4.0)] * avail(older, int(6.0 + (j + 0.5) / 4.0)) for j in range(64)) / 4.0
+            f = f / den if den > 0 else 0.0
+        if ta is not None and tt is not None:
+            heat = float(p["visit_heat_slope_older"] if older else p["visit_heat_slope"])
+            w = lambda x: (max(0.05, 1.0 - float(p["visit_cold_slope"]) * max(0.0, 20.0 - x))
+                           * max(0.05, 1.0 - heat * max(0.0, x - float(p["visit_heat_t"]))))
+            f *= w(float(ta)) / w(float(tt))
+            if p["visit_stay_heat_on"]:
+                ks = float(p["visit_stay_heat_slope_older"] if older else p["visit_stay_heat_slope"])
+                ws = lambda x: max(0.3, 1.0 - ks * max(0.0, x - float(p["visit_heat_t"])))
+                f *= ws(float(ta)) / ws(float(tt))
+        if p["visit_dark_on"]:                   # D(t) × normalizacja w obrębie okna 6–22 (kwadranse)
+            d = float(p["visit_dark_d"])
+            qs = [6.0 + (j + 0.5) / 4.0 for j in range(64)]
+            a = sum(hours[int(x)] * avail(older, int(x)) for x in qs)
+            b = sum(hours[int(x)] * avail(older, int(x)) * _visit_dark(x, d, month) for x in qs)
+            f *= _visit_dark(t, d, month) * (a / b if b > 0 else 1.0)
+        if population:                           # obecni = wejścia na godzinę × pobyt (h)
+            return f * float(p["visit_stay_min"]) / 60.0
+        return min(1.0, float(p["visit_present_share"]) * f)
+
+    if p["bot_count_mode"] == "population":
+        pop, pop_old = int(p["visit_population"]), int(p["visit_population_older"])
+        if park and pop == 0 and pop_old == 0:
+            pop, pop_old = VISIT_POP_PARK[park]
+        c = float(p["visit_catchment_share"])
+        e_reg = pop * c * float(p["visit_rate_day_regular"]) * share(False, True)
+        e_old = pop_old * c * float(p["visit_rate_day_older"]) * share(True, True)
+        n_reg, n_old = int(math.floor(e_reg + 0.5)), int(math.floor(e_old + 0.5))
+        return {"n": n_reg + n_old, "n_regular": n_reg, "n_older": n_old, "share_regular": e_reg / max(1, pop),
+                "share_older": e_old / max(1, pop_old), "older_pool_share": pop_old / max(1, pop + pop_old)}
+    pool = int(p["visit_pool"])
+    s_reg, s_old = share(False), share(True)
+    n_old = int(math.floor(pool * old_sh * s_old + 0.5))         # zaokrąglenie połówek w górę (jak round w GAML)
+    n_reg = int(math.floor(pool * (1.0 - old_sh) * s_reg + 0.5))
+    return {"n": n_reg + n_old, "n_regular": n_reg, "n_older": n_old, "share_regular": s_reg,
+            "share_older": s_old, "older_pool_share": old_sh}
 
 CHOICES = {
     "bot_graph": ["weighted", "plain"],
@@ -181,6 +323,7 @@ CHOICES = {
     "bush_form": ["clumps", "band"],
     "bush_setback_scope": ["own", "all"],
     "season": ["summer", "winter"],
+    "bot_count_mode": ["fixed", "visit", "population"],
 }
 
 HALL_BASE = {"intimate": 0.45, "personal": 1.2, "social": 3.6, "public": 10.0}
@@ -287,6 +430,27 @@ GUI_PARAMETERS = [
         ("waypoint_tolerance", "Tolerancja punktu trasy (m)"),
         ("hard_core", "Brak przenikania (twardy rdzeń)"),
     ]),
+    ("Liczba botów z wzoru odwiedzin (5c, W-k)", [
+        ("bot_count_mode", "Liczba botów: fixed / visit"),
+        ("visit_pool", "Pula odwiedzających (visit)"),
+        ("visit_population", "Mieszkańcy < 65 w 1200 m (population)"),
+        ("visit_population_older", "Mieszkańcy 65+ w 900 m (population)"),
+        ("visit_catchment_share", "Udział mieszkańców chodzących do tego parku"),
+        ("visit_rate_day_regular", "Spacer na dzień – < 65"),
+        ("visit_rate_day_older", "Spacer na dzień – 65+"),
+        ("visit_stay_min", "Średni pobyt w parku (min)"),
+        ("visit_present_share", "Udział puli w parku (mnożniki = 1)"),
+        ("visit_hour", "Godzina scenariusza"),
+        ("visit_month", "Miesiąc"),
+        ("visit_weekday", "Dzień tygodnia (0 = pon.)"),
+        ("visit_park", "Park (udział starszych)"),
+        ("visit_older_pool_share", "Udział starszych w puli (bez parku)"),
+        ("visit_t_air", "Ta scenariusza (°C, puste = bez pogody)"),
+        ("visit_t_typ", "Ta dnia typowego (°C)"),
+        ("visit_avail_on", "Dostępność w dni robocze"),
+        ("visit_stay_heat_on", "Upał skraca pobyt"),
+        ("visit_dark_on", "Ciemność"),
+    ]),
     ("Ciemność i sezon", [
         ("dark_on", "Ciemność (widać tylko w kręgu lamp)"),
         ("lamp_radius", "Promień kręgu lampy (m)"),
@@ -317,7 +481,11 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "bot_group_on", "bot_group_shares", "bot_group_speed_penalty", "bot_child_share", "bot_child_speed_factor",
                 "sex_on", "bot_female_share", "male_zone_factor", "phantom_sex", "phantom_female_zone_factor",
                 "speed_factor_female", "speed_factor_female_older",
-                "fov_deg", "rear_factor", "rear_zones", "scan_amp_deg", "dark_on", "path_space", "path_width_m", "lamp_radius", "season", "bush_evergreen_share"}
+                "fov_deg", "rear_factor", "rear_zones", "scan_amp_deg", "dark_on", "path_space", "path_width_m", "lamp_radius", "season", "bush_evergreen_share",
+                "bot_count_mode", "visit_pool", "visit_present_share", "visit_hour", "visit_month", "visit_weekday",
+                "visit_older_pool_share", "visit_park", "visit_t_air", "visit_t_typ", "visit_avail_on",
+                "visit_stay_heat_on", "visit_dark_on", "visit_population", "visit_population_older",
+                "visit_catchment_share", "visit_rate_day_regular", "visit_rate_day_older", "visit_stay_min"}
 
 
 def resolved_params(params=None):
@@ -2326,6 +2494,9 @@ def _sfm_walk(model, a):
 class Model:
     def __init__(self, params=None, seed=None, roads=None, obstacles=None, boundary=None, extras=None):
         self.p = resolved_params(params)
+        self.visit_info = None
+        if self.p["bot_count_mode"] != "fixed":
+            self._visit_bot_count()
         if extras is None:
             extras = getattr(roads, "extras", None) or {}
         self.seed = seed if seed is not None else random.randrange(1 << 30)
@@ -2519,6 +2690,15 @@ class Model:
             self.group_leads.append(lead)
         if self.sfm:                 # członkowie poza siłą społeczną i twardym rdzeniem (idą w miejscu lidera)
             self.walkers = [a for a in self.walkers if a.lead is None]
+
+    def _visit_bot_count(self):
+        """W-k: bot_nb i bot_older_share z puli i wzoru udziału (przed tworzeniem botów)."""
+        v = visit_counts(self.p)
+        self.visit_info = v
+        self.p["bot_nb"] = v["n"]
+        rest = float(self.p["bot_run_share"]) + float(self.p["bot_bike_share"])
+        if v["n"] > 0:                                    # starsi jako udział wszystkich botów (obok biegaczy i rowerzystów)
+            self.p["bot_older_share"] = min(1.0 - rest, v["n_older"] / v["n"])
 
     def _setup_space(self, width_lines):
         """Z14: połowa szerokości każdego odcinka (właściwość width, gdy środek odcinka leży ≤ 3 m od takiej linii;
@@ -4130,6 +4310,69 @@ def test_sex_cortisol_gain():
     ph.update_psychophysiology(m)
     c1 = c * m.p["cortisol_cooldown"]
     assert abs(ph.cortisol - (c1 + m.p["cortisol_gain"] * 1.5 * a / (c1 + 1) ** 2)) < 1e-12
+
+
+def test_visit_count_fixed_is_default():
+    """W-k: tryb fixed nic nie zmienia, także przy przestawionych parametrach wzoru."""
+    a = Model({"bot_nb": 30, "end_cycle": 100}, seed=4)
+    b = Model({"bot_nb": 30, "end_cycle": 100, "visit_pool": 999, "visit_hour": 20.0, "visit_park": "zachodni",
+               "visit_dark_on": True}, seed=4)
+    assert a.visit_info is None and b.visit_info is None and len(b.bots) == 30
+    a.run(); b.run()
+    assert a.metrics() == b.metrics()
+
+
+def test_visit_count_formula():
+    """Liczba botów = pula × udział s_g(h, m, dzień, Ta); wartości jak bank_share w SIPD (5b)."""
+    base = {"bot_count_mode": "visit", "visit_pool": 1000, "visit_present_share": 0.5, "visit_month": 7,
+            "visit_older_pool_share": 0.0, "visit_weekday": 6, "end_cycle": 5}
+    m = Model(dict(base, visit_hour=10.5), seed=1)
+    assert m.visit_info["n"] == 500 and len(m.bots) == 500 and m.p["bot_older_share"] == 0.0
+    m = Model(dict(base, visit_hour=10.5, visit_month=1), seed=1)
+    assert m.visit_info["n"] == 200                                    # styczeń × 0,4
+    wd = visit_counts(dict(resolved_params(dict(base, visit_weekday=2, visit_hour=10.5))))
+    assert wd["n"] == 150                                              # dzień roboczy 8–16 h × 0,3
+    old = visit_counts(resolved_params(dict(base, visit_hour=13.0, visit_park="staszica")))
+    assert old["older_pool_share"] == 0.290
+    assert old["n_older"] == 73 and old["n_regular"] == 248         # 72,5 -> 73; 1000 × 0,71 × 0,35 = 248,4999… -> 248
+
+
+def test_visit_count_weather_and_dark():
+    base = resolved_params({"bot_count_mode": "visit", "visit_pool": 1000, "visit_month": 7, "visit_hour": 15.0,
+                            "visit_weekday": 6, "visit_older_pool_share": 0.3})
+    typ = visit_counts(dict(base, visit_t_air=27.0, visit_t_typ=27.0))
+    hot = visit_counts(dict(base, visit_t_air=35.0, visit_t_typ=27.0))
+    assert typ == visit_counts(base)                                   # dzień typowy = bez pogody
+    assert hot["share_older"] / typ["share_older"] < hot["share_regular"] / typ["share_regular"] < 1.0
+    nost = visit_counts(dict(base, visit_t_air=35.0, visit_t_typ=27.0, visit_stay_heat_on=False))
+    assert nost["share_regular"] > hot["share_regular"]                # W-i: upał skraca też pobyt
+    jan = dict(base, visit_month=1)
+    ev, ev_d = visit_counts(dict(jan, visit_hour=19.0)), visit_counts(dict(jan, visit_hour=19.0, visit_dark_on=True))
+    md, md_d = visit_counts(dict(jan, visit_hour=12.0)), visit_counts(dict(jan, visit_hour=12.0, visit_dark_on=True))
+    assert ev_d["share_regular"] < ev["share_regular"] and md_d["share_regular"] > md["share_regular"]
+    for bad in ({"visit_park": "nowy"}, {"visit_dark_d": 0.0}, {"visit_hour_factors": [1.0] * 5}):
+        try:
+            Model(dict({"bot_count_mode": "visit"}, **bad), seed=1)
+        except ValueError:
+            continue
+        raise AssertionError("niepoprawne parametry wzoru odwiedzin: %s" % bad)
+
+
+def test_visit_count_population():
+    """Tryb population: suma obecnych po godzinach okna × 1 h = wejścia dnia × pobyt (h); konkurencja parków liniowo."""
+    base = resolved_params({"bot_count_mode": "population", "visit_park": "staszica", "visit_month": 7,
+                            "visit_weekday": 6, "visit_catchment_share": 0.5})
+    v = visit_counts(dict(base, visit_hour=10.0))
+    assert v["n"] > 0 and v["older_pool_share"] == 3716 / (27415 + 3716)
+    mf = base["visit_month_factors"]
+    s = 0.0
+    for j in range(64):                                                # całka po oknie 6–22 (kwadranse)
+        q = visit_counts(dict(base, visit_hour=6.0 + (j + 0.5) / 4.0))
+        s += (q["share_regular"] * 27415 + q["share_older"] * 3716) / 4.0
+    daily = 0.5 * (27415 * 0.135 + 3716 * 0.254) * mf[6] / (sum(mf) / 12.0)
+    assert abs(s - daily * 25.0 / 60.0) / s < 1e-9, (s, daily)
+    half = visit_counts(dict(base, visit_hour=10.0, visit_catchment_share=0.25))
+    assert abs(half["n"] - v["n"] / 2.0) <= 1
 
 
 TESTS = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]
