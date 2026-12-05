@@ -222,6 +222,74 @@ global {
 	float visit_stay_heat_slope_older <- 0.06;
 	bool visit_dark_on <- false;
 	float visit_dark_d <- 0.62;
+	// Moduł 9 (decyzje H, P, R wg rekomendacji, S 4.12.2026; jak SIPD feature/srodowisko): hałas, powietrze, atraktory.
+	// Dane: atrybuty odcinków noise_db (LDWN mapy 2022, suma źródeł) i att_stop_n (atraktory ≤ 10 m) w SHP ścieżek.
+	bool noise_on <- false;
+	float noise_default_db <- 50.0;       // odcinek bez wartości (poniżej progu mapy 55 dB)
+	float noise_l0 <- 55.0;               // N1: próg „cichego obszaru” (dB)
+	float noise_beta_path <- 0.05;        // N1: waga trasy × exp(β·max(0, L − L0))
+	bool noise_recovery_on <- true;       // N2: zanik adrenaliny i kortyzolu × r(L) (Alvarsson i in. 2010)
+	float noise_r_lo <- 50.0;
+	float noise_r_hi <- 80.0;
+	float noise_r_min <- 0.63;
+	bool att_stop_on <- false;            // R3 (tylko wrażliwość): krótki postój przy atraktorze
+	float att_stop_p <- 0.1;              // p postoju na atraktor przy wejściu na odcinek: 1 − (1 − p)^n
+	float att_stop_min_s <- 30.0;
+	float att_stop_max_s <- 60.0;
+	int env_stops <- 0;                   // licznik postojów (metryka)
+	bool visit_air_on <- false;           // A1 (P-a c, tylko wrażliwość): liczba botów × mnożnik powietrza
+	string visit_air_file <- "";          // air_hourly.csv (month, hour, air_mult) z SIPD env_prep.py
+	string visit_air_mode <- "table";     // table = typowy dzień miesiąca; class = cały dzień w klasie visit_air_class
+	int visit_air_class <- 4;             // PIJP 0 bardzo dobry … 5 bardzo zły
+	list<float> visit_air_mullan <- [1.0, 1.0, 0.94, 0.90, 0.78, 0.62];
+
+	// A1: mnożnik powietrza dla godziny i miesiąca scenariusza (1 przy visit_air_on = false)
+	float visit_air {
+		if (!visit_air_on) { return 1.0; }
+		if (visit_air_mode = "class") {
+			if (visit_air_class < 0 or visit_air_class >= length(visit_air_mullan)) { error "visit_air_class: 0–" + (length(visit_air_mullan) - 1); }
+			return visit_air_mullan[visit_air_class];
+		}
+		if (visit_air_mode != "table") { error "visit_air_mode: table / class, nie " + visit_air_mode; }
+		if (visit_air_file = "") { error "visit_air_mode = table wymaga visit_air_file (air_hourly.csv)"; }
+		matrix m <- matrix(csv_file(visit_air_file, ",", true));
+		int h <- int(visit_hour - 24.0 * floor(visit_hour / 24.0));
+		loop i from: 0 to: m.rows - 1 {
+			if (int(m[0, i]) = visit_month and int(m[1, i]) = h) { return float(m[2, i]); }
+		}
+		error visit_air_file + ": brak miesiąca " + visit_month + ", godziny " + h;
+		return 1.0;
+	}
+
+	// N2: mnożnik tempa zaniku stresu przy L dB: 1 do noise_r_lo, liniowo do noise_r_min przy noise_r_hi
+	float noise_r (float L) {
+		float t <- min([1.0, max([0.0, (L - noise_r_lo) / (noise_r_hi - noise_r_lo)])]);
+		return 1.0 - t * (1.0 - noise_r_min);
+	}
+
+	// R3: liczba cykli postoju po wejściu na odcinek e (0 = bez postoju); losuje tylko przy att_n > 0
+	int env_stop_draw (road e) {
+		if (e = nil or e.att_n <= 0) { return 0; }
+		if (flip(1.0 - (1.0 - att_stop_p) ^ e.att_n)) {
+			env_stops <- env_stops + 1;
+			return max([1, int(floor(rnd(att_stop_min_s, att_stop_max_s) / step + 0.5))]);
+		}
+		return 0;
+	}
+
+	// Moduł 9: odczyt noise_db / att_stop_n z SHP i mnożnik wagi N1 (tylko przy włączonym module)
+	action setup_env {
+		if (noise_r_hi <= noise_r_lo or noise_r_min < 0 or noise_r_min > 1) { error "Moduł 9: noise_r_hi > noise_r_lo i 0 <= noise_r_min <= 1"; }
+		if !(att_stop_min_s >= 0 and att_stop_min_s <= att_stop_max_s and att_stop_p >= 0 and att_stop_p <= 1) { error "Moduł 9: 0 <= att_stop_min_s <= att_stop_max_s, att_stop_p w [0, 1]"; }
+		ask road {
+			noise_db <- noise_default_db;
+			string ls <- string(shape get "noise_db");
+			if (ls != nil and ls != "" and ls != "nil") { noise_db <- float(ls); }
+			string ns <- string(shape get "att_stop_n");
+			if (ns != nil and ns != "" and ns != "nil") { att_n <- int(float(ns)); }
+			if (noise_on and noise_beta_path > 0) { noise_w <- exp(noise_beta_path * max([0.0, noise_db - noise_l0])); }
+		}
+	}
 	map<string, float> visit_older_share_park <- ["staszica"::0.290, "poludniowy"::0.362, "grabiszynski"::0.365,
 		"szczytnicki"::0.378, "zachodni"::0.413];
 	list<list<float>> visit_sun_15 <- [[7.188, 7.825, 16.192, 16.829], [6.54, 7.112, 17.092, 17.665], [5.589, 6.138, 17.912, 18.461],
@@ -277,6 +345,7 @@ global {
 			}
 			f <- f * visit_dark(t, visit_dark_d) * (b > 0 ? a / b : 1.0);
 		}
+		f <- f * visit_air();                   // Moduł 9, A1: powietrze (1 przy visit_air_on = false)
 		if (population) { return f * visit_stay_min / 60.0; }
 		return min([1.0, visit_present_share * f]);
 	}
@@ -339,6 +408,7 @@ global {
         		if (ws != nil and ws != "" and ws != "nil") { width_m <- float(ws); }
         	}
         }
+        if (noise_on or att_stop_on) { do setup_env; }   // Moduł 9 (bez losowania)
         create bot number: bot_nb {
         	speed <- bot_speed_kmh #km/#h + gauss(0, bot_speed_sd);
 			location <- any_location_in( one_of(road) );
@@ -415,6 +485,9 @@ global {
 		// weights: dla każdej krawędzi (road) waga = długość * (1 + aversion_strength * fear_memory).
 		// Przy fear_memory = 0 wszędzie -> waga = długość -> identyczny routing jak w oryginale.
 		bot_network <- as_edge_graph(road);
+		if (noise_on and noise_beta_path > 0) {   // Moduł 9, N1: boty na grafie długość × hałas
+			bot_network <- as_edge_graph(road) with_weights (road as_map (each::(each.shape.perimeter * each.noise_w)));
+		}
 		length_weights <- road as_map (each::each.shape.perimeter);
 		do rebuild_graph;
 		// <<< FEEDBACK
@@ -495,11 +568,11 @@ global {
 
 	// >>> FEEDBACK: przebudowa ważonego grafu <<<
 	action rebuild_graph {
-		map<road, float> weights <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * each.fear_memory)));
+		map<road, float> weights <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * each.fear_memory) * each.noise_w));
 		road_network <- as_edge_graph(road) with_weights weights;
 		if (individual_fear) {
 			ask phantom {
-				map<road, float> w <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * ((my_fear contains_key each) ? my_fear[each] : 0.0))));
+				map<road, float> w <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * ((my_fear contains_key each) ? my_fear[each] : 0.0)) * each.noise_w));
 				my_network <- as_edge_graph(road) with_weights w;
 			}
 		}
@@ -577,33 +650,55 @@ species bot skills: [pedestrian] {
 		obstacle_species <- [];
 	}
 
-	reflex normal_move when: lead_bot = nil {   // grupy: członek idzie w miejscu lidera (ustawia go lider)
-		bool on_bike_net <- (kind = "bike") and (bike_network != nil);
+	// Moduł 9, R3: przy wejściu na nowy odcinek losuj postój przy atraktorze (jak env_stop_check w porcie)
+	int stop_left <- 0;
+	road stop_edge <- nil;
+	action env_stop_check {
+		road e <- nil;
 		if (path_space) {
-			point start <- location;
-			if (final_waypoint = nil) {
-				target <- on_bike_net ? any_location_in(one_of(bike_roads)) : any_location_in(one_of(road));
-				do compute_virtual_path pedestrian_graph: (on_bike_net ? bike_network : (bots_plain_graph ? bot_network : road_network)) target: target;
-			}
-			do walk;
-			if (hard_core) {
-				road r <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : (road closest_to self);
-				location <- world.core_fix(self, start, r);
-			}
-			if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+			e <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : nil;
+		} else if (current_edge != nil) {
+			e <- road(current_edge);
+			if (e = nil) { e <- road closest_to self; }
+		}
+		if (e != stop_edge) {
+			stop_edge <- e;
+			stop_left <- world.env_stop_draw(e);
+		}
+	}
+
+	reflex normal_move when: lead_bot = nil {   // grupy: członek idzie w miejscu lidera (ustawia go lider)
+		if (att_stop_on and stop_left > 0) {   // Moduł 9, R3: postój przy atraktorze
+			stop_left <- stop_left - 1;
 		} else {
-			if ((target distance_to location)<1) {
-				target <- on_bike_net ? any_location_in(one_of(bike_roads)) : any_location_in(one_of(road));
-			}
-			else {
-				if (on_bike_net) {
-					do goto target: target on: bike_network;
-				} else if (move_by_length) {
-					do goto target: target on: (bots_plain_graph ? bot_network : road_network) move_weights: length_weights;
-				} else {
-					do goto target: target on: (bots_plain_graph ? bot_network : road_network);
+			bool on_bike_net <- (kind = "bike") and (bike_network != nil);
+			if (path_space) {
+				point start <- location;
+				if (final_waypoint = nil) {
+					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : any_location_in(one_of(road));
+					do compute_virtual_path pedestrian_graph: (on_bike_net ? bike_network : (bots_plain_graph ? bot_network : road_network)) target: target;
+				}
+				do walk;
+				if (hard_core) {
+					road r <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : (road closest_to self);
+					location <- world.core_fix(self, start, r);
+				}
+				if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+			} else {
+				if ((target distance_to location)<1) {
+					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : any_location_in(one_of(road));
+				}
+				else {
+					if (on_bike_net) {
+						do goto target: target on: bike_network;
+					} else if (move_by_length) {
+						do goto target: target on: (bots_plain_graph ? bot_network : road_network) move_weights: length_weights;
+					} else {
+						do goto target: target on: (bots_plain_graph ? bot_network : road_network);
+					}
 				}
 			}
+			if (att_stop_on) { do env_stop_check; }
 		}
 		loop f over: followers {               // grupy: członkowie w miejscu lidera
 			ask f { location <- myself.location; heading <- myself.heading; target <- myself.target; }
@@ -700,12 +795,22 @@ species phantom skills: [pedestrian] {
          }
       }
 
-      cortisol <- cortisol * cortisol_cooldown;
+      float cc <- cortisol_cooldown;
+      float ac <- adrenaline_cooldown;
+      if (noise_on and noise_recovery_on) {   // Moduł 9, N2: wolniejszy zanik w hałasie
+         road rn <- road closest_to self;
+         if (rn != nil) {
+            float r <- world.noise_r(rn.noise_db);
+            cc <- 1.0 - (1.0 - cc) * r;
+            ac <- 1.0 - (1.0 - ac) * r;
+         }
+      }
+      cortisol <- cortisol * cc;
       cortisol <- cortisol + 0.2 * cgain * adrenaline / ((cortisol + 1.0)*(cortisol + 1.0));
 
       vigilance <- required_vigilance();
 
-      adrenaline <- adrenaline * adrenaline_cooldown;
+      adrenaline <- adrenaline * ac;
       adrenaline <- adrenaline + vigilance;
 
       where_were_they <- where_are_they;
@@ -822,33 +927,55 @@ species phantom skills: [pedestrian] {
 		obstacle_species <- [];
 	}
 
-	reflex normal_move {
+	// Moduł 9, R3: przy wejściu na nowy odcinek losuj postój przy atraktorze (jak env_stop_check w porcie)
+	int stop_left <- 0;
+	road stop_edge <- nil;
+	action env_stop_check {
+		road e <- nil;
 		if (path_space) {
-			// ten sam cel; trasa przeliczana po każdej przebudowie wag strachu (co reweight_every cykli)
-			point start <- location;
-			if (final_waypoint = nil) {
-				target <- any_location_in(one_of(road));
-				do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
-			} else if ((cycle mod reweight_every) = 0) {
-				do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
-			}
-			do walk;
-			if (hard_core) {
-				road r <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : (road closest_to self);
-				location <- world.core_fix(self, start, r);
-			}
-			if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+			e <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : nil;
+		} else if (current_edge != nil) {
+			e <- road(current_edge);
+			if (e = nil) { e <- road closest_to self; }
+		}
+		if (e != stop_edge) {
+			stop_edge <- e;
+			stop_left <- world.env_stop_draw(e);
+		}
+	}
+
+	reflex normal_move {
+		if (att_stop_on and stop_left > 0) {   // Moduł 9, R3: postój przy atraktorze
+			stop_left <- stop_left - 1;
 		} else {
-			if ((target distance_to location)<1) {
-				target <- any_location_in(one_of(road));
-			}
-			else {
-				if (move_by_length) {
-					do goto target: target on: (individual_fear ? my_network : road_network) move_weights: length_weights;
-				} else {
-					do goto target: target on: (individual_fear ? my_network : road_network);
+			if (path_space) {
+				// ten sam cel; trasa przeliczana po każdej przebudowie wag strachu (co reweight_every cykli)
+				point start <- location;
+				if (final_waypoint = nil) {
+					target <- any_location_in(one_of(road));
+					do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
+				} else if ((cycle mod reweight_every) = 0) {
+					do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
+				}
+				do walk;
+				if (hard_core) {
+					road r <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : (road closest_to self);
+					location <- world.core_fix(self, start, r);
+				}
+				if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+			} else {
+				if ((target distance_to location)<1) {
+					target <- any_location_in(one_of(road));
+				}
+				else {
+					if (move_by_length) {
+						do goto target: target on: (individual_fear ? my_network : road_network) move_weights: length_weights;
+					} else {
+						do goto target: target on: (individual_fear ? my_network : road_network);
+					}
 				}
 			}
+			if (att_stop_on) { do env_stop_check; }
 		}
 	}
 	// <<< FEEDBACK
@@ -870,6 +997,9 @@ species road skills: [pedestrian_road] {
     string bike_tag <- "";   // Z12: atrybut bicycle (tylko przy bike_paths_only)
     float width_m <- 0.0;    // Z14: atrybut width z SHP (0 = brak, wtedy path_width_m)
     float half_width <- 0.0;
+    float noise_db <- 0.0;   // Moduł 9: LDWN odcinka (dB; ustawiane tylko przy noise_on / att_stop_on)
+    int att_n <- 0;          // Moduł 9, R3: liczba atraktorów przy odcinku
+    float noise_w <- 1.0;    // Moduł 9, N1: mnożnik wagi trasy (1 = wyłączony)
 
 	// >>> FEEDBACK: pamięć strachu na odcinku <<<
 	float fear_memory <- 0.0;
@@ -962,6 +1092,17 @@ experiment Hall  type: gui {
 	parameter "Dostępność w dni robocze" var: visit_avail_on category: "Liczba botów (5c, W-k)";
 	parameter "Upał skraca pobyt" var: visit_stay_heat_on category: "Liczba botów (5c, W-k)";
 	parameter "Ciemność" var: visit_dark_on category: "Liczba botów (5c, W-k)";
+	parameter "Powietrze (wrażliwość)" var: visit_air_on category: "Liczba botów (5c, W-k)";
+	parameter "Plik powietrza (air_hourly.csv)" var: visit_air_file category: "Liczba botów (5c, W-k)";
+	parameter "Powietrze: table / class" var: visit_air_mode among: ["table", "class"] category: "Liczba botów (5c, W-k)";
+	parameter "Klasa PIJP dnia (class)" var: visit_air_class category: "Liczba botów (5c, W-k)";
+	parameter "Hałas (mapa akustyczna 2022)" var: noise_on category: "Hałas i atraktory (Moduł 9)";
+	parameter "Próg hałasu L0 (dB)" var: noise_l0 category: "Hałas i atraktory (Moduł 9)";
+	parameter "β hałasu – trasa" var: noise_beta_path category: "Hałas i atraktory (Moduł 9)";
+	parameter "Hałas spowalnia zanik stresu r(L)" var: noise_recovery_on category: "Hałas i atraktory (Moduł 9)";
+	parameter "r przy 80 dB" var: noise_r_min category: "Hałas i atraktory (Moduł 9)";
+	parameter "Krótki postój przy atraktorze" var: att_stop_on category: "Hałas i atraktory (Moduł 9)";
+	parameter "p postoju na atraktor" var: att_stop_p category: "Hałas i atraktory (Moduł 9)";
 	parameter "Ciemność (widać tylko w kręgu lamp)" var: dark_on category: "Ciemność i sezon";
 	parameter "Plik lamp (SHP, punkty)" var: lamps_file category: "Ciemność i sezon";
 	parameter "Promień kręgu lampy (m)" var: lamp_radius category: "Ciemność i sezon";
