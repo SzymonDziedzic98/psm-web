@@ -80,7 +80,7 @@ SAME_NAME = [("end_cycle", "int"), ("phantom_speed_kmh", "float"), ("bot_speed_k
              ("sfm_k", "float"), ("sfm_kappa", "float"), ("ped_consideration_m", "float"),
              ("waypoint_tolerance", "float"), ("hard_core", "bool"),
              # Moduł 9: hałas i atraktory (dane odcinków w polach SHP noise_db, att_stop_n)
-             ("noise_on", "bool"), ("noise_default_db", "float"), ("noise_l0", "float"), ("noise_beta_path", "float"),
+             ("noise_on", "bool"), ("noise_default_db", "float"), ("noise_l0", "float"), ("noise_beta_path", "float"), ("noise_bots_avoid", "bool"),
              ("noise_recovery_on", "bool"), ("noise_r_lo", "float"), ("noise_r_hi", "float"), ("noise_r_min", "float"),
              ("att_stop_on", "bool"), ("att_stop_p", "float"), ("att_stop_min_s", "float"), ("att_stop_max_s", "float")]
 

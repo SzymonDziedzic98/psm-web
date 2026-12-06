@@ -221,6 +221,7 @@ DEFAULTS = {
     "noise_default_db": 50.0,      # odcinek bez wartości (poniżej progu mapy 55 dB)
     "noise_l0": 55.0,              # N1: próg „cichego obszaru” (dB)
     "noise_beta_path": 0.05,       # N1: waga odcinka (trasa phantoma i botów) × exp(β·max(0, L − L0)), jak logit SIPD
+    "noise_bots_avoid": True,      # N1 dla botów (S 6.12: domyślnie tak; false = tylko phantom, wrażliwość)
     "noise_recovery_on": True,     # N2: zanik adrenaliny i kortyzolu × r(L) (Alvarsson i in. 2010)
     "noise_r_lo": 50.0,            # r = 1 do noise_r_lo dB, liniowo do noise_r_min przy noise_r_hi dB, dalej stałe
     "noise_r_hi": 80.0,
@@ -512,6 +513,7 @@ GUI_PARAMETERS = [
         ("noise_on", "Hałas (mapa akustyczna 2022)"),
         ("noise_l0", "Próg hałasu L0 (dB)"),
         ("noise_beta_path", "β hałasu – trasa"),
+        ("noise_bots_avoid", "Boty też omijają hałas"),
         ("noise_recovery_on", "Hałas spowalnia zanik stresu r(L)"),
         ("noise_r_min", "r przy 80 dB"),
         ("att_stop_on", "Krótki postój przy atraktorze"),
@@ -553,7 +555,7 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "visit_stay_heat_on", "visit_dark_on", "visit_population", "visit_population_older",
                 "visit_catchment_share", "visit_rate_day_regular", "visit_rate_day_older", "visit_stay_min",
                 "visit_air_on", "visit_air_file", "visit_air_mode", "visit_air_class", "noise_on", "noise_default_db",
-                "noise_l0", "noise_beta_path", "att_stop_on", "att_stop_p", "att_stop_min_s", "att_stop_max_s"}
+                "noise_l0", "noise_beta_path", "noise_bots_avoid", "att_stop_on", "att_stop_p", "att_stop_min_s", "att_stop_max_s"}
 
 
 def resolved_params(params=None):
@@ -2688,7 +2690,7 @@ class Model:
             b, l0 = float(p["noise_beta_path"]), float(p["noise_l0"])
             self.noise_w = [math.exp(b * max(0.0, L - l0)) for L in self.edge_L]
             self.net.noise_w = self.noise_w
-            if self.bot_weights is not None:      # boty na grafie samych długości (bot_graph = plain): długość × hałas
+            if self.bot_weights is not None and p["noise_bots_avoid"]:   # boty (bot_graph = plain): długość × hałas
                 self.bot_weights = [x * k for x, k in zip(self.net.lengths, self.noise_w)]
         if on_a:
             self.env_rng = random.Random(self.seed * 7919 + 9)
@@ -4590,6 +4592,14 @@ def test_env_noise_edges_weights_and_recovery():
     assert slow.phantoms[0].adrenaline > fast.phantoms[0].adrenaline
     k = 1.0 - (1.0 - 0.99) * slow.noise_r(70.0)
     assert abs(slow.phantoms[0].adrenaline - 5.0 * k) < 1e-9
+
+
+def test_env_noise_bots_avoid_switch():
+    """N1, S 6.12: noise_bots_avoid = false → boty (bot_graph plain) na samych długościach, phantom dalej omija hałas."""
+    on = _env_model({"noise_on": True, "bot_graph": "plain"})
+    off = _env_model({"noise_on": True, "bot_graph": "plain", "noise_bots_avoid": False})
+    assert on.bot_weights != on.net.lengths and off.bot_weights == off.net.lengths
+    assert [e.weight for e in on.net.edges] == [e.weight for e in off.net.edges]
 
 
 def test_env_noise_route_avoids_loud_edge():

@@ -228,6 +228,7 @@ global {
 	float noise_default_db <- 50.0;       // odcinek bez wartości (poniżej progu mapy 55 dB)
 	float noise_l0 <- 55.0;               // N1: próg „cichego obszaru” (dB)
 	float noise_beta_path <- 0.05;        // N1: waga trasy × exp(β·max(0, L − L0))
+	bool noise_bots_avoid <- true;        // N1 dla botów (S 6.12: domyślnie tak; false = tylko phantom, wrażliwość)
 	bool noise_recovery_on <- true;       // N2: zanik adrenaliny i kortyzolu × r(L) (Alvarsson i in. 2010)
 	float noise_r_lo <- 50.0;
 	float noise_r_hi <- 80.0;
@@ -485,7 +486,7 @@ global {
 		// weights: dla każdej krawędzi (road) waga = długość * (1 + aversion_strength * fear_memory).
 		// Przy fear_memory = 0 wszędzie -> waga = długość -> identyczny routing jak w oryginale.
 		bot_network <- as_edge_graph(road);
-		if (noise_on and noise_beta_path > 0) {   // Moduł 9, N1: boty na grafie długość × hałas
+		if (noise_on and noise_beta_path > 0 and noise_bots_avoid) {   // Moduł 9, N1: boty na grafie długość × hałas
 			bot_network <- as_edge_graph(road) with_weights (road as_map (each::(each.shape.perimeter * each.noise_w)));
 		}
 		length_weights <- road as_map (each::each.shape.perimeter);
@@ -1099,6 +1100,7 @@ experiment Hall  type: gui {
 	parameter "Hałas (mapa akustyczna 2022)" var: noise_on category: "Hałas i atraktory (Moduł 9)";
 	parameter "Próg hałasu L0 (dB)" var: noise_l0 category: "Hałas i atraktory (Moduł 9)";
 	parameter "β hałasu – trasa" var: noise_beta_path category: "Hałas i atraktory (Moduł 9)";
+	parameter "Boty też omijają hałas" var: noise_bots_avoid category: "Hałas i atraktory (Moduł 9)";
 	parameter "Hałas spowalnia zanik stresu r(L)" var: noise_recovery_on category: "Hałas i atraktory (Moduł 9)";
 	parameter "r przy 80 dB" var: noise_r_min category: "Hałas i atraktory (Moduł 9)";
 	parameter "Krótki postój przy atraktorze" var: att_stop_on category: "Hałas i atraktory (Moduł 9)";
