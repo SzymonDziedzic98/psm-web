@@ -235,6 +235,14 @@ DEFAULTS = {
     "visit_air_mode": "table",     # "table" = typowy dzień miesiąca; "class" = cały dzień w klasie visit_air_class
     "visit_air_class": 4,          # PIJP 0 bardzo dobry … 5 bardzo zły
     "visit_air_mullan": [1.0, 1.0, 0.94, 0.90, 0.78, 0.62],   # mnożnik wg klasy (Mullan; przypisanie S)
+    # T5 (R1 przeglądu ABM 7.12; jak SIPD Moduł 4b): koszt trasy w słońcu (Melnikov i in. 2022, Sci Rep 12:2441).
+    # Waga odcinka × (1 + (β − 1) · s), s = 1 − (1 − ρ) · cień odcinka (pole shade linii ścieżek; season = winter:
+    # shade_leafless). β = 1 -> bez zmian. Scenariusz PSM to jedna godzina dnia: słońce przyjęte jako obecne.
+    "route_sun_on": False,
+    "route_sun_beta": 1.0,         # β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8
+    "route_sun_tree_rho": 0.5,     # ρ: cień drzewa liczy się jak ρ słońca [założenie, do sprawdzenia w źródle]
+    "route_sun_bots": True,        # boty też (jak noise_bots_avoid); false = tylko phantom
+    "path_shade_default": 0.0,     # cień odcinka bez danych
 }
 # Moduł 5c (W-r): udział starszych wśród spacerowiczów wg parku (spis 2021 + GUS BCL 2023;
 # skrypt doktorat/profile_agentow/wejscia_5c_wdrozenie/tabele_wejsciowe_5c.py), te same liczby co w SIPD
@@ -518,6 +526,11 @@ GUI_PARAMETERS = [
         ("noise_r_min", "r przy 80 dB"),
         ("att_stop_on", "Krótki postój przy atraktorze"),
         ("att_stop_p", "p postoju na atraktor"),
+        ("route_sun_on", "T5: koszt trasy w słońcu"),
+        ("route_sun_beta", "T5: β słońca"),
+        ("route_sun_tree_rho", "T5: ρ cienia drzewa"),
+        ("route_sun_bots", "T5: boty też omijają słońce"),
+        ("path_shade_default", "T5: cień odcinka bez danych"),
     ]),
     ("Ciemność i sezon", [
         ("dark_on", "Ciemność (widać tylko w kręgu lamp)"),
@@ -555,7 +568,8 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "visit_stay_heat_on", "visit_dark_on", "visit_population", "visit_population_older",
                 "visit_catchment_share", "visit_rate_day_regular", "visit_rate_day_older", "visit_stay_min",
                 "visit_air_on", "visit_air_file", "visit_air_mode", "visit_air_class", "noise_on", "noise_default_db",
-                "noise_l0", "noise_beta_path", "noise_bots_avoid", "att_stop_on", "att_stop_p", "att_stop_min_s", "att_stop_max_s"}
+                "noise_l0", "noise_beta_path", "noise_bots_avoid", "att_stop_on", "att_stop_p", "att_stop_min_s", "att_stop_max_s",
+                "route_sun_on", "route_sun_beta", "route_sun_tree_rho", "route_sun_bots", "path_shade_default"}
 
 
 def resolved_params(params=None):
@@ -761,6 +775,13 @@ def split_layers(features, props=None, extras=None):
                     L = float(pr["noise_db"]) if pr.get("noise_db") not in (None, "") else None
                     n = int(float(pr["att_stop_n"])) if pr.get("att_stop_n") not in (None, "") else 0
                     extras.setdefault("env_lines", []).append((parts, L, n))
+                except ValueError:
+                    pass
+            if extras is not None and pr.get("shade") not in (None, ""):
+                try:                             # T5: cień odcinka (lato, bez liści)
+                    sh = float(pr["shade"])
+                    sl = float(pr["shade_leafless"]) if pr.get("shade_leafless") not in (None, "") else sh
+                    extras.setdefault("shade_lines", []).append((parts, sh, sl))
                 except ValueError:
                     pass
             if extras is not None and pr.get("width") not in (None, ""):
@@ -2648,6 +2669,7 @@ class Model:
             self._setup_sex()
         self._setup_space(extras.get("width_lines") or [])
         self._setup_env(extras.get("env_lines") or [])
+        self._setup_sun(extras.get("shade_lines") or [])
         self.group_leads = []
         if p["bot_group_on"]:
             self._setup_bot_groups()
@@ -2694,6 +2716,38 @@ class Model:
                 self.bot_weights = [x * k for x, k in zip(self.net.lengths, self.noise_w)]
         if on_a:
             self.env_rng = random.Random(self.seed * 7919 + 9)
+
+    def _setup_sun(self, shade_lines):
+        """T5: cień odcinka z najbliższej linii danych (środek odcinka < BIKE_MATCH_M), mnożnik wagi trasy
+        1 + (β − 1) · s składany z hałasem (N1) w noise_w; bez losowania. β = 1: nic się nie zmienia."""
+        p = self.p
+        self.sun_w = None
+        self.edge_shade = None
+        self.edge_shade_both = None
+        if not p["route_sun_on"]:
+            return
+        b, rho = float(p["route_sun_beta"]), float(p["route_sun_tree_rho"])
+        if b <= 0 or not 0.0 <= rho <= 1.0:
+            raise ValueError("T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1]")
+        k = 1 if p["season"] == "winter" else 0
+        self.edge_shade = [float(p["path_shade_default"])] * len(self.net.edges)
+        self.edge_shade_both = [(self.edge_shade[0], self.edge_shade[0])] * len(self.net.edges) if self.net.edges else []
+        if shade_lines:
+            idxs = [(SegIndex(parts, cell=10.0), sh) for parts, *sh in shade_lines]
+            for e in self.net.edges:
+                mid = e.point_at(e.length / 2)[0]
+                best = min(((ix.nearest(mid, limit=5.0), i) for i, (ix, _s) in enumerate(idxs)), default=(9e9, -1))
+                if best[0] < BIKE_MATCH_M:
+                    self.edge_shade[e.id] = idxs[best[1]][1][k]
+                    self.edge_shade_both[e.id] = tuple(idxs[best[1]][1])
+        if b == 1.0:
+            return
+        self.sun_w = [1.0 + (b - 1.0) * (1.0 - (1.0 - rho) * sh) for sh in self.edge_shade]
+        self.noise_w = (self.sun_w if self.noise_w is None
+                        else [x * y for x, y in zip(self.noise_w, self.sun_w)])   # mnożnik trasy: hałas × słońce
+        self.net.noise_w = self.noise_w
+        if self.bot_weights is not None and p["route_sun_bots"]:
+            self.bot_weights = [x * k2 for x, k2 in zip(self.bot_weights, self.sun_w)]
 
     def noise_r(self, L):
         """N2: mnożnik tempa zaniku stresu przy poziomie L (dB): 1 do noise_r_lo, liniowo do noise_r_min."""
@@ -2959,6 +3013,9 @@ class Model:
         if ex.get("env_lines"):
             ex["env_lines"] = [([[(x - x0, y - y0) for x, y in part] for part in parts], L, n)
                                for parts, L, n in ex["env_lines"]]
+        if ex.get("shade_lines"):
+            ex["shade_lines"] = [([[(x - x0, y - y0) for x, y in part] for part in parts], a, b)
+                                 for parts, a, b in ex["shade_lines"]]
         return feats[0][1], [f[1] for f in feats[1:-1]], feats[-1][1], ex
 
     # --- reflexy globalne ---
@@ -4645,6 +4702,68 @@ def test_env_air_multiplier():
         fh.write("month,hour,air_mult\n" + "".join("7,%d,%s\n" % (h, "0.9" if h == 10 else "1.0") for h in range(24)))
     vt = visit_counts(dict(base, visit_air_on=True, visit_air_file=f))
     assert abs(vt["share_older"] - 0.9 * v0["share_older"]) < 1e-12
+
+
+# --- T5 (R1 przeglądu ABM 7.12): koszt trasy w słońcu ---
+def _shade_lines():
+    # kwadrat: dolna i prawa krawędź w słońcu (cień 0), lewa i górna w cieniu (latem 1, bez liści 0,2)
+    net = _square_net()
+    return [([net[0]], 0.0, 0.0), ([net[1]], 0.0, 0.0), ([net[2]], 1.0, 0.2), ([net[3]], 1.0, 0.2)]
+
+
+def _sun_model(params=None, seed=1, bots=0):
+    pp = {"bot_nb": bots, "phantom_nb": 1}
+    pp.update(params or {})
+    return Model(pp, seed=seed, roads=_square_net(), obstacles=[], boundary=[], extras={"shade_lines": _shade_lines()})
+
+
+def test_sun_off_and_neutral_are_inert():
+    """T5 wyłączony albo β = 1: dane cienia nic nie zmieniają (ten sam przebieg co bez nich)."""
+    kw = {"bot_nb": 6, "phantom_nb": 1, "end_cycle": 300}
+    a = Model(dict(kw), seed=3, roads=_square_net(), obstacles=[], boundary=[])
+    b = Model(dict(kw), seed=3, roads=_square_net(), obstacles=[], boundary=[], extras={"shade_lines": _shade_lines()})
+    c = Model(dict(kw, route_sun_on=True), seed=3, roads=_square_net(), obstacles=[], boundary=[],
+              extras={"shade_lines": _shade_lines()})
+    for m in (a, b, c):
+        m.run()
+    pa = a.phantoms[0]
+    for m in (b, c):
+        pm = m.phantoms[0]
+        assert (pa.total_adrenaline, pa.total_cortisol, pa.loc) == (pm.total_adrenaline, pm.total_cortisol, pm.loc)
+    assert b.sun_w is None and c.sun_w is None and c.edge_shade is not None and b.noise_w is None and c.noise_w is None
+
+
+def test_sun_weights_formula_and_season():
+    m = _sun_model({"route_sun_on": True, "route_sun_beta": 1.16})
+    for e in m.net.edges:
+        sh = m.edge_shade[e.id]
+        assert abs(e.weight - e.length * (1.0 + 0.16 * (1.0 - 0.5 * sh))) < 1e-9
+    assert sorted(m.edge_shade) == [0.0, 0.0, 1.0, 1.0]
+    w = _sun_model({"route_sun_on": True, "route_sun_beta": 1.16, "season": "winter"})
+    assert sorted(w.edge_shade) == [0.0, 0.0, 0.2, 0.2]
+
+
+def test_sun_route_avoids_sunny_side():
+    """β > 1: trasa z (0,0) do (100,100) idzie stroną w cieniu (lewa + górna)."""
+    m = _sun_model({"route_sun_on": True, "route_sun_beta": 2.0})
+    src = next(e for e in m.net.edges if (0, 0) in (e.pts[0], e.pts[-1]) and m.edge_shade[e.id] == 0.0)
+    dst = next(e for e in m.net.edges if (100, 100) in (e.pts[0], e.pts[-1]) and m.edge_shade[e.id] == 1.0)
+    r = m.net.route((src, 0.0 if src.pts[0] == (0, 0) else src.length), (dst, dst.length / 2))
+    assert all(m.edge_shade[e.id] == 1.0 for e, a, b in r if abs(b - a) > 1e-9), [m.edge_shade[e.id] for e, _a, _b in r]
+
+
+def test_sun_combines_with_noise_and_bots_switch():
+    pp = {"route_sun_on": True, "route_sun_beta": 2.0, "bot_graph": "plain"}
+    on = Model(dict(pp, bot_nb=0, phantom_nb=1), seed=1, roads=_square_net(), obstacles=[], boundary=[],
+               extras={"shade_lines": _shade_lines(), "env_lines": _env_lines()})
+    off = Model(dict(pp, bot_nb=0, phantom_nb=1, route_sun_bots=False), seed=1, roads=_square_net(), obstacles=[],
+                boundary=[], extras={"shade_lines": _shade_lines()})
+    assert off.bot_weights == off.net.lengths and on.bot_weights != on.net.lengths
+    n = Model(dict(pp, bot_nb=0, phantom_nb=1, noise_on=True), seed=1, roads=_square_net(), obstacles=[], boundary=[],
+              extras={"shade_lines": _shade_lines(), "env_lines": _env_lines()})
+    for e in n.net.edges:
+        nw = math.exp(0.05 * max(0.0, n.edge_L[e.id] - 55.0))
+        assert abs(e.weight - e.length * nw * n.sun_w[e.id]) < 1e-9
 
 
 TESTS = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]
