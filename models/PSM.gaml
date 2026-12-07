@@ -243,6 +243,47 @@ global {
 	string visit_air_mode <- "table";     // table = typowy dzień miesiąca; class = cały dzień w klasie visit_air_class
 	int visit_air_class <- 4;             // PIJP 0 bardzo dobry … 5 bardzo zły
 	list<float> visit_air_mullan <- [1.0, 1.0, 0.94, 0.90, 0.78, 0.62];
+	// R5 (S 7.12.2026; Picascia i Mitchell 2022): tolerancja składu odwiedzających, równowaga długookresowa reguły SIPD:
+	// obecni grupy g × M_g = 1 − Φ((s_g − mu) / sd)·(1 − m_min), s_g = udział innych grup wśród obecnych (punkt stały)
+	bool visit_social_on <- false;
+	list<string> visit_social_groups <- ["older"];
+	float visit_social_tol_mu <- 0.5;
+	float visit_social_tol_sd <- 0.05;
+	float visit_social_m_min <- 0.05;
+
+	// Φ przez erf Abramowitza i Steguna 7.1.26 (jak _phi w porcie)
+	float phi_cdf (float x) {
+		float z <- abs(x) / sqrt(2.0);
+		float t <- 1.0 / (1.0 + 0.3275911 * z);
+		float er <- 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-z * z);
+		return 0.5 * (1.0 + (x >= 0 ? er : -er));
+	}
+
+	float visit_social_over (float sh) {
+		if (visit_social_tol_sd = 0) { return sh > visit_social_tol_mu ? 1.0 : 0.0; }
+		return phi_cdf((sh - visit_social_tol_mu) / visit_social_tol_sd);
+	}
+
+	// R5: [M_regular, M_older] w równowadze (jak _visit_social w porcie)
+	list<float> visit_social (float e_reg, float e_old) {
+		if (empty(visit_social_groups) or !empty(visit_social_groups where !(each in ["regular", "older"]))) { error "visit_social_groups: regular / older"; }
+		if (visit_social_tol_sd < 0 or visit_social_m_min <= 0 or visit_social_m_min > 1) { error "R5: visit_social_tol_sd >= 0, visit_social_m_min w (0, 1]"; }
+		float mr <- 1.0; float mo <- 1.0;
+		bool done <- false;
+		loop times: 500 {
+			if (!done) {
+				float tot <- e_reg * mr + e_old * mo;
+				if (tot <= 0) { done <- true; }
+				else {
+					float nr <- ("regular" in visit_social_groups) ? 1.0 - visit_social_over(e_old * mo / tot) * (1.0 - visit_social_m_min) : 1.0;
+					float no <- ("older" in visit_social_groups) ? 1.0 - visit_social_over(e_reg * mr / tot) * (1.0 - visit_social_m_min) : 1.0;
+					if (abs(nr - mr) < 1e-12 and abs(no - mo) < 1e-12) { done <- true; }
+					else { mr <- nr; mo <- no; }
+				}
+			}
+		}
+		return [mr, mo];
+	}
 
 	// A1: mnożnik powietrza dla godziny i miesiąca scenariusza (1 przy visit_air_on = false)
 	float visit_air {
@@ -374,11 +415,20 @@ global {
 				c <- pk != "" ? visit_catchment_park[pk][0] : 1.0;
 				c_old <- pk != "" ? visit_catchment_park[pk][1] : 1.0;
 			}
-			n_reg <- int(floor(pop * c * visit_rate_day_regular * visit_share(false, true) + 0.5));
-			n_old <- int(floor(pop_old * c_old * visit_rate_day_older * visit_share(true, true) + 0.5));
+			float e_reg <- pop * c * visit_rate_day_regular * visit_share(false, true);
+			float e_old <- pop_old * c_old * visit_rate_day_older * visit_share(true, true);
+			if (visit_social_on) { list<float> mm <- visit_social(e_reg, e_old); e_reg <- e_reg * mm[0]; e_old <- e_old * mm[1]; }   // R5
+			n_reg <- int(floor(e_reg + 0.5));
+			n_old <- int(floor(e_old + 0.5));
 		} else {
-			n_old <- int(floor(visit_pool * old_sh * visit_share(true, false) + 0.5));
-			n_reg <- int(floor(visit_pool * (1.0 - old_sh) * visit_share(false, false) + 0.5));
+			float s_reg <- visit_share(false, false);
+			float s_old <- visit_share(true, false);
+			if (visit_social_on) {                // R5
+				list<float> mm <- visit_social(visit_pool * (1.0 - old_sh) * s_reg, visit_pool * old_sh * s_old);
+				s_reg <- s_reg * mm[0]; s_old <- s_old * mm[1];
+			}
+			n_old <- int(floor(visit_pool * old_sh * s_old + 0.5));
+			n_reg <- int(floor(visit_pool * (1.0 - old_sh) * s_reg + 0.5));
 		}
 		bot_nb <- n_reg + n_old;
 		if (bot_nb > 0) { bot_older_share <- min([1.0 - bot_run_share - bot_bike_share, n_old / bot_nb]); }
@@ -1093,6 +1143,8 @@ experiment Hall  type: gui {
 	parameter "Dostępność w dni robocze" var: visit_avail_on category: "Liczba botów (5c, W-k)";
 	parameter "Upał skraca pobyt" var: visit_stay_heat_on category: "Liczba botów (5c, W-k)";
 	parameter "Ciemność" var: visit_dark_on category: "Liczba botów (5c, W-k)";
+	parameter "R5: tolerancja składu odwiedzających" var: visit_social_on category: "Liczba botów (5c, W-k)";
+	parameter "R5: średnia tolerancja t" var: visit_social_tol_mu category: "Liczba botów (5c, W-k)";
 	parameter "Powietrze (wrażliwość)" var: visit_air_on category: "Liczba botów (5c, W-k)";
 	parameter "Plik powietrza (air_hourly.csv)" var: visit_air_file category: "Liczba botów (5c, W-k)";
 	parameter "Powietrze: table / class" var: visit_air_mode among: ["table", "class"] category: "Liczba botów (5c, W-k)";
