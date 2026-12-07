@@ -1,8 +1,9 @@
 """Moduł 9 PSM: przeniesienie noise_db i att_stop_n z sieci SIPD (web/parki/srodowisko/park_<park>.geojson, gałąź
 SIPD feature/srodowisko, env_prep.py) na linie parków PSM (web/parki/park_<park>.geojson). Deterministyczne.
 
-Użycie: python3 web/env_from_sipd.py KATALOG_SRODOWISKO_SIPD [KATALOG_WYJSCIA]
+Użycie: python3 web/env_from_sipd.py KATALOG_SRODOWISKO_SIPD [KATALOG_WYJSCIA] [--wzor WZOR]
   domyślne wyjście: web/parki/srodowisko/ (park_<park>.geojson + przeniesienie.csv).
+  T5: --wzor park_%s_sciezki_cien.geojson (SIPD web/parki/termika/, shade_prep.py) przenosi też shade, shade_leafless.
 Reguła: każda linia PSM bierze wartości linii SIPD najbliższej jej środkowi (odległość punkt–łamana, metry w lokalnym
 rzucie równoodległościowym), jeśli ta odległość < 3 m (jak BIKE_MATCH_M w psm.py); inaczej pola zostają puste
 (model przyjmie noise_default_db = 50 dB i 0 atraktorów)."""
@@ -10,6 +11,7 @@ import csv, json, math, os, sys
 
 PARKS = ["staszica", "poludniowy", "grabiszynski", "szczytnicki", "zachodni"]
 MATCH_M = 3.0
+KEYS = ("noise_db", "att_stop_n", "shade", "shade_leafless")   # pola przenoszone, jeśli są w sieci SIPD
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -41,24 +43,30 @@ def midpoint(pts):
 
 
 def main():
-    src = os.path.abspath(sys.argv[1])
-    out = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else os.path.join(HERE, "parki", "srodowisko")
+    args = list(sys.argv[1:])
+    wzor = "park_%s.geojson"
+    if "--wzor" in args:
+        i = args.index("--wzor")
+        wzor = args[i + 1]
+        del args[i:i + 2]
+    src = os.path.abspath(args[0])
+    out = os.path.abspath(args[1]) if len(args) > 1 else os.path.join(HERE, "parki", "srodowisko")
     os.makedirs(out, exist_ok=True)
     rep = []
     for park in PARKS:
-        sipd = json.load(open(os.path.join(src, "park_%s.geojson" % park), encoding="utf-8"))
+        sipd = json.load(open(os.path.join(src, wzor % park), encoding="utf-8"))
         psm = json.load(open(os.path.join(HERE, "parki", "park_%s.geojson" % park), encoding="utf-8"))
         roads_s = [f for f in sipd["features"] if f["properties"].get("layer") == "roads" and "Line" in f["geometry"]["type"]]
         lat0 = roads_s[0]["geometry"]["coordinates"][0][1] if roads_s[0]["geometry"]["type"] == "LineString" \
             else roads_s[0]["geometry"]["coordinates"][0][0][1]
         P = proj(lat0)
-        segs = []   # (a, b, noise_db, att_stop_n)
+        segs = []   # (a, b, {pole: wartość}) dla pól KEYS
         for f in roads_s:
             pr = f["properties"]
             for ln in lines(f["geometry"]):
                 q = [P(c) for c in ln]
                 for a, b in zip(q, q[1:]):
-                    segs.append((a, b, pr.get("noise_db"), pr.get("att_stop_n")))
+                    segs.append((a, b, {k: pr.get(k) for k in KEYS}))
         n = hit = 0
         dmax = 0.0
         for f in psm["features"]:
@@ -67,16 +75,15 @@ def main():
             n += 1
             q = [P(c) for c in lines(f["geometry"])[0]]
             m = midpoint(q)
-            d, best = min(((seg_dist(m, a, b), (L, k)) for a, b, L, k in segs), key=lambda x: x[0])
-            for key in ("noise_db", "att_stop_n"):
+            d, best = min(((seg_dist(m, a, b), v) for a, b, v in segs), key=lambda x: x[0])
+            for key in KEYS:
                 f["properties"].pop(key, None)
             if d < MATCH_M:
                 hit += 1
                 dmax = max(dmax, d)
-                if best[0] is not None:
-                    f["properties"]["noise_db"] = best[0]
-                if best[1] is not None:
-                    f["properties"]["att_stop_n"] = best[1]
+                for key in KEYS:
+                    if best[key] is not None:
+                        f["properties"][key] = best[key]
         with open(os.path.join(out, "park_%s.geojson" % park), "w", encoding="utf-8") as fh:
             json.dump(psm, fh, ensure_ascii=False, separators=(",", ":"))
         Ls = [f["properties"]["noise_db"] for f in psm["features"] if "noise_db" in f["properties"]]

@@ -238,6 +238,13 @@ global {
 	float att_stop_min_s <- 30.0;
 	float att_stop_max_s <- 60.0;
 	int env_stops <- 0;                   // licznik postojów (metryka)
+	// T5 (R1 przeglądu ABM 7.12; jak SIPD Moduł 4b): koszt trasy w słońcu (Melnikov i in. 2022).
+	// Waga odcinka × (1 + (β − 1) · s), s = 1 − (1 − ρ) · cień (pola SHP shade, shade_leaf przy season = winter).
+	bool route_sun_on <- false;
+	float route_sun_beta <- 1.0;          // β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8
+	float route_sun_tree_rho <- 0.5;      // ρ: cień drzewa liczy się jak ρ słońca [założenie]
+	bool route_sun_bots <- true;          // boty też (jak noise_bots_avoid)
+	float path_shade_default <- 0.0;      // cień odcinka bez danych
 	bool visit_air_on <- false;           // A1 (P-a c, tylko wrażliwość): liczba botów × mnożnik powietrza
 	string visit_air_file <- "";          // air_hourly.csv (month, hour, air_mult) z SIPD env_prep.py
 	string visit_air_mode <- "table";     // table = typowy dzień miesiąca; class = cały dzień w klasie visit_air_class
@@ -289,6 +296,20 @@ global {
 			string ns <- string(shape get "att_stop_n");
 			if (ns != nil and ns != "" and ns != "nil") { att_n <- int(float(ns)); }
 			if (noise_on and noise_beta_path > 0) { noise_w <- exp(noise_beta_path * max([0.0, noise_db - noise_l0])); }
+		}
+	}
+	// T5: cień odcinka z SHP i mnożnik trasy 1 + (β − 1) · s, składany z hałasem w noise_w (jak _setup_sun)
+	action setup_sun {
+		if (route_sun_beta <= 0 or route_sun_tree_rho < 0 or route_sun_tree_rho > 1) { error "T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1]"; }
+		ask road {
+			shade <- path_shade_default;
+			string ss <- string(shape get (season = "winter" ? "shade_leaf" : "shade"));
+			if (ss = nil or ss = "" or ss = "nil") and season = "winter" { ss <- string(shape get "shade"); }
+			if (ss != nil and ss != "" and ss != "nil") { shade <- float(ss); }
+			if (route_sun_beta != 1.0) {
+				sun_w <- 1.0 + (route_sun_beta - 1.0) * (1.0 - (1.0 - route_sun_tree_rho) * shade);
+				noise_w <- noise_w * sun_w;
+			}
 		}
 	}
 	map<string, float> visit_older_share_park <- ["staszica"::0.290, "poludniowy"::0.362, "grabiszynski"::0.365,
@@ -410,6 +431,7 @@ global {
         	}
         }
         if (noise_on or att_stop_on) { do setup_env; }   // Moduł 9 (bez losowania)
+        if (route_sun_on) { do setup_sun; }              // T5 (bez losowania)
         create bot number: bot_nb {
         	speed <- bot_speed_kmh #km/#h + gauss(0, bot_speed_sd);
 			location <- any_location_in( one_of(road) );
@@ -486,8 +508,11 @@ global {
 		// weights: dla każdej krawędzi (road) waga = długość * (1 + aversion_strength * fear_memory).
 		// Przy fear_memory = 0 wszędzie -> waga = długość -> identyczny routing jak w oryginale.
 		bot_network <- as_edge_graph(road);
-		if (noise_on and noise_beta_path > 0 and noise_bots_avoid) {   // Moduł 9, N1: boty na grafie długość × hałas
-			bot_network <- as_edge_graph(road) with_weights (road as_map (each::(each.shape.perimeter * each.noise_w)));
+		bool bot_n <- noise_on and noise_beta_path > 0 and noise_bots_avoid;
+		bool bot_s <- route_sun_on and route_sun_beta != 1.0 and route_sun_bots;
+		if (bot_n or bot_s) {   // Moduł 9, N1 i T5: boty na grafie długość × hałas × słońce
+			bot_network <- as_edge_graph(road) with_weights (road as_map (each::(each.shape.perimeter
+				* (bot_n ? each.noise_w / each.sun_w : 1.0) * (bot_s ? each.sun_w : 1.0))));
 		}
 		length_weights <- road as_map (each::each.shape.perimeter);
 		do rebuild_graph;
@@ -1000,7 +1025,9 @@ species road skills: [pedestrian_road] {
     float half_width <- 0.0;
     float noise_db <- 0.0;   // Moduł 9: LDWN odcinka (dB; ustawiane tylko przy noise_on / att_stop_on)
     int att_n <- 0;          // Moduł 9, R3: liczba atraktorów przy odcinku
-    float noise_w <- 1.0;    // Moduł 9, N1: mnożnik wagi trasy (1 = wyłączony)
+    float noise_w <- 1.0;    // Moduł 9, N1 (i T5): mnożnik wagi trasy (1 = wyłączony)
+    float shade <- 0.0;      // T5: udział cienia odcinka
+    float sun_w <- 1.0;      // T5: mnożnik słońca (1 = wyłączony)
 
 	// >>> FEEDBACK: pamięć strachu na odcinku <<<
 	float fear_memory <- 0.0;
@@ -1105,6 +1132,11 @@ experiment Hall  type: gui {
 	parameter "r przy 80 dB" var: noise_r_min category: "Hałas i atraktory (Moduł 9)";
 	parameter "Krótki postój przy atraktorze" var: att_stop_on category: "Hałas i atraktory (Moduł 9)";
 	parameter "p postoju na atraktor" var: att_stop_p category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: koszt trasy w słońcu" var: route_sun_on category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: β słońca" var: route_sun_beta category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: ρ cienia drzewa" var: route_sun_tree_rho category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: boty też omijają słońce" var: route_sun_bots category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: cień odcinka bez danych" var: path_shade_default category: "Hałas i atraktory (Moduł 9)";
 	parameter "Ciemność (widać tylko w kręgu lamp)" var: dark_on category: "Ciemność i sezon";
 	parameter "Plik lamp (SHP, punkty)" var: lamps_file category: "Ciemność i sezon";
 	parameter "Promień kręgu lampy (m)" var: lamp_radius category: "Ciemność i sezon";
