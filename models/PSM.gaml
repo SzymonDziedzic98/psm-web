@@ -75,7 +75,9 @@ global {
 	// piesi (walk, older) w jednostkach 1–5 osób; lider idzie jak dotąd, reszta w jego miejscu (przy path_space
 	// poza siłą społeczną); dzieci-boty ponad bot_nb; każdy bot grupy to osobny bodziec
 	bool bot_group_on <- false;
-	string bot_group_shares <- "0.34,0.30,0.18,0.12,0.06";   // udział jednostek o wielkości 1, 2, 3, 4, 5 osób
+	// udział jednostek 1..5 osób (12.12, sekcja C3): Pérez-Tejera i in. 2018, Whyte 1980, Moussaïd i in. 2010;
+	// poprzedni wektor "0.34,0.30,0.18,0.12,0.06" jako wariant wrażliwości
+	string bot_group_shares <- "0.45,0.35,0.10,0.06,0.04";
 	float bot_group_speed_penalty <- 0.03;   // prędkość grupy = najwolniejszy × (1 - kara × (n - 1)) (Moussaïd 2010)
 	float bot_child_share <- 0.4;            // udział grup 2+ z dzieckiem [założenie]
 	float bot_child_speed_factor <- 0.8;     // mnożnik prędkości dziecka (Rygelová 2023)
@@ -107,7 +109,10 @@ global {
 	bool dark_on <- false;
 	string lamps_file <- "";           // SHP z punktami lamp; puste = brak lamp (przy dark_on: pełna ciemność)
 	float lamp_radius <- 10.0;
-	float dark_detect_m <- 5.0;
+	float dark_detect_m <- 9.0;   // mediana fiksacji po zmroku 8,9 m (Fotios, Yang i Uttley 2015, s. 557); wrażliwość 5–10
+	// T-g (UF7): cel ruchu na odcinku z p ∝ długości (wariant wrażliwości); false = one_of(road) jak dotąd
+	bool target_by_length <- false;
+	list<float> road_len_w <- [];
 	// Z6: sezon
 	string season <- "summer";         // "winter": przeszkody z leaf_cycle = deciduous znikają
 	float bush_evergreen_share <- 1.0; // zimą: udział zostających przeszkód bez leaf_cycle
@@ -193,7 +198,7 @@ global {
 		"grabiszynski"::[0.660, 0.740], "szczytnicki"::[0.730, 0.801], "zachodni"::[0.657, 0.705]];
 	float visit_rate_day_regular <- 0.135;  // GUS BCL 2023
 	float visit_rate_day_older <- 0.254;
-	float visit_stay_min <- 25.0;           // średni pobyt w parku (min)
+	float visit_stay_min <- 60.0;           // średni pobyt w parku (min): Ma, Brindley i Lange 2024; wrażliwość 30–90
 	map<string, list<int>> visit_pop_park <- ["staszica"::[27415, 3716], "poludniowy"::[23056, 4483],
 		"grabiszynski"::[14836, 2899], "szczytnicki"::[22063, 4827], "zachodni"::[24459, 6813]];
 	int visit_pool <- 400;
@@ -209,8 +214,8 @@ global {
 	list<float> visit_hour_factors_older <- [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.3, 0.6, 0.9, 1.0, 1.0, 0.9,
 		0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0];
 	bool visit_avail_on <- true;
-	list<float> visit_avail_adult_workday <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.3, 0.3, 0.3, 0.3,
-		0.3, 0.3, 0.3, 0.3, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+	list<float> visit_avail_adult_workday <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.4, 0.4, 0.4, 0.4,
+		0.4, 0.4, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]   // GUS BCL 2023, tabl. 2: ≈ 0,42 (jak SIPD);
 	float visit_t_air <- -999.0;            // −999 = bez pogody (w porcie None)
 	float visit_t_typ <- -999.0;
 	float visit_cold_slope <- 0.016;
@@ -242,7 +247,7 @@ global {
 	// Waga odcinka × (1 + (β − 1) · s), s = 1 − (1 − ρ) · cień (pola SHP shade, shade_leaf przy season = winter).
 	bool route_sun_on <- false;
 	float route_sun_beta <- 1.0;          // β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8
-	float route_sun_tree_rho <- 0.5;      // ρ: cień drzewa liczy się jak ρ słońca [założenie]
+	float route_sun_tree_rho <- 0.5;      // ρ: odcinek w cieniu drzewa liczy się jak (1 − ρ) słońca (Melnikov i in. 2022)
 	bool route_sun_bots <- true;          // boty też (jak noise_bots_avoid)
 	float path_shade_default <- 0.0;      // cień odcinka bez danych
 	bool visit_air_on <- false;           // A1 (P-a c, tylko wrażliwość): liczba botów × mnożnik powietrza
@@ -298,6 +303,12 @@ global {
 			if (noise_on and noise_beta_path > 0) { noise_w <- exp(noise_beta_path * max([0.0, noise_db - noise_l0])); }
 		}
 	}
+	// T-g: cel ruchu; domyślnie any_location_in(one_of(road)) (to samo losowanie co dotąd)
+	point random_target {
+		if (!target_by_length) { return any_location_in(one_of(road)); }
+		if (empty(road_len_w)) { road_len_w <- list(road) collect each.shape.perimeter; }
+		return any_location_in(list(road)[rnd_choice(road_len_w)]);
+	}
 	// T5: cień odcinka z SHP i mnożnik trasy 1 + (β − 1) · s, składany z hałasem w noise_w (jak _setup_sun)
 	action setup_sun {
 		if (route_sun_beta <= 0 or route_sun_tree_rho < 0 or route_sun_tree_rho > 1) { error "T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1]"; }
@@ -307,7 +318,7 @@ global {
 			if (ss = nil or ss = "" or ss = "nil") and season = "winter" { ss <- string(shape get "shade"); }
 			if (ss != nil and ss != "" and ss != "nil") { shade <- float(ss); }
 			if (route_sun_beta != 1.0) {
-				sun_w <- 1.0 + (route_sun_beta - 1.0) * (1.0 - (1.0 - route_sun_tree_rho) * shade);
+				sun_w <- 1.0 + (route_sun_beta - 1.0) * (1.0 - route_sun_tree_rho * shade);   // s = 1 − ρ·cień
 				noise_w <- noise_w * sun_w;
 			}
 		}
@@ -701,7 +712,7 @@ species bot skills: [pedestrian] {
 			if (path_space) {
 				point start <- location;
 				if (final_waypoint = nil) {
-					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : any_location_in(one_of(road));
+					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : world.random_target();
 					do compute_virtual_path pedestrian_graph: (on_bike_net ? bike_network : (bots_plain_graph ? bot_network : road_network)) target: target;
 				}
 				do walk;
@@ -712,7 +723,7 @@ species bot skills: [pedestrian] {
 				if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
 			} else {
 				if ((target distance_to location)<1) {
-					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : any_location_in(one_of(road));
+					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : world.random_target();
 				}
 				else {
 					if (on_bike_net) {
@@ -978,7 +989,7 @@ species phantom skills: [pedestrian] {
 				// ten sam cel; trasa przeliczana po każdej przebudowie wag strachu (co reweight_every cykli)
 				point start <- location;
 				if (final_waypoint = nil) {
-					target <- any_location_in(one_of(road));
+					target <- world.random_target();
 					do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
 				} else if ((cycle mod reweight_every) = 0) {
 					do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
@@ -991,7 +1002,7 @@ species phantom skills: [pedestrian] {
 				if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
 			} else {
 				if ((target distance_to location)<1) {
-					target <- any_location_in(one_of(road));
+					target <- world.random_target();
 				}
 				else {
 					if (move_by_length) {
@@ -1141,6 +1152,7 @@ experiment Hall  type: gui {
 	parameter "Plik lamp (SHP, punkty)" var: lamps_file category: "Ciemność i sezon";
 	parameter "Promień kręgu lampy (m)" var: lamp_radius category: "Ciemność i sezon";
 	parameter "Wykrycie w ciemności (m)" var: dark_detect_m category: "Ciemność i sezon";
+	parameter "T-g: cel ważony długością odcinka" var: target_by_length category: "Ciemność i sezon";
 	parameter "Sezon" var: season among: ["summer", "winter"] category: "Ciemność i sezon";
 	parameter "Zimą udział zasłaniających (bez leaf_cycle)" var: bush_evergreen_share category: "Ciemność i sezon";
 	parameter "Przestrzeń ścieżki (siła społeczna 2D)" var: path_space category: "Przestrzeń ścieżki";
