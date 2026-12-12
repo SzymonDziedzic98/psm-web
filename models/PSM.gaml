@@ -84,6 +84,11 @@ global {
 	float scan_period_s <- 4.0;        // s, okres rozglądania się
 	// Z4d: pamięć widzianych osób: niewidoczny bot zachowuje ostatnią strefę przez memory_s sekund; 0 = bez pamięci
 	float memory_s <- 0.0;
+	// Z15: uspokajająca obecność innych: spokojni widoczni ludzie (strefa publiczna/społeczna, bez zbliżenia)
+	// zmniejszają czujność; odwrócone U, maksimum przy company_opt osobach. false = jak dotąd.
+	bool company_on <- false;
+	float company_strength <- 0.3;     // maks. względne zmniejszenie czujności
+	float company_opt <- 5.0;          // liczba spokojnych osób z maks. efektem
 	// Z5: ciemność z lamp
 	bool dark_on <- false;
 	string lamps_file <- "";           // SHP z punktami lamp; puste = brak lamp (przy dark_on: pełna ciemność)
@@ -460,6 +465,9 @@ species phantom skills: [pedestrian] {
       cortisol <- cortisol + 0.2*adrenaline / ((cortisol + 1.0)*(cortisol + 1.0));
 
       vigilance <- required_vigilance();
+      if (company_on) {
+         vigilance <- vigilance * company_factor();
+      }
 
       adrenaline <- adrenaline * adrenaline_cooldown;
       adrenaline <- adrenaline + vigilance;
@@ -513,6 +521,24 @@ species phantom skills: [pedestrian] {
       if (social_perception_geometry covers loc)   { return 2; }
       if (public_perception_geometry covers loc)   { return 1; }
       return 0;
+   }
+
+   int company <- 0;
+
+   // Z15: mnożnik czujności od spokojnych widocznych osób
+   float company_factor {
+      int c <- 0;
+      if (length(where_were_they) > 0) {
+         loop i from: 0 to: (length(where_are_they) - 1) {
+            if (where_are_they[i] >= 1 and where_are_they[i] <= 2 and where_are_they[i] <= where_were_they[i]) {
+               c <- c + 1;
+            }
+         }
+      }
+      company <- c;
+      if (c = 0 or company_opt <= 0.0) { return 1.0; }
+      float x <- c / company_opt;
+      return 1.0 - company_strength * x * exp(1.0 - x);
    }
 
    float required_vigilance {
@@ -666,6 +692,9 @@ experiment Hall  type: gui {
 	parameter "Rozglądanie się: amplituda (°)" var: scan_amp_deg category: "Percepcja";
 	parameter "Rozglądanie się: okres (s)" var: scan_period_s category: "Percepcja";
 	parameter "Pamięć widzianych osób (s)" var: memory_s category: "Percepcja";
+	parameter "Uspokajająca obecność innych" var: company_on category: "Obecność innych";
+	parameter "Maks. zmniejszenie czujności" var: company_strength category: "Obecność innych";
+	parameter "Liczba osób z maks. efektem" var: company_opt category: "Obecność innych";
 	parameter "Ciemność (widać tylko w kręgu lamp)" var: dark_on category: "Ciemność i sezon";
 	parameter "Plik lamp (SHP, punkty)" var: lamps_file category: "Ciemność i sezon";
 	parameter "Promień kręgu lampy (m)" var: lamp_radius category: "Ciemność i sezon";

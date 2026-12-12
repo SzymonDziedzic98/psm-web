@@ -151,6 +151,15 @@ DEFAULTS = {
     # Z6: sezon
     "season": "summer",            # "winter": krzewy liściaste nie zasłaniają
     "bush_evergreen_share": 1.0,   # zimą: udział zasłaniających przeszkód bez właściwości leaf_cycle
+    # Z15: uspokajająca obecność innych ("szczepienie", S 12.12.2026). Spokojni widoczni ludzie w dalszych strefach
+    # (publicznej i społecznej, którzy się nie zbliżają) zmniejszają przyrost czujności od zbliżeń. Kształt odwróconego U:
+    # brak efektu przy 0 osobach, maksimum przy company_opt osobach, zanik przy tłoku (tłok i tak podnosi stres zbliżeniami).
+    # Źródła kierunku: Jorgensen i in. 2013 (ludzie na scenie obniżają lęk), Arnberger i in. 2017 (starsi wolą ok. 5 osób),
+    # Whyte 1980 (puste miejsca przyciągają niepożądanych), Mak & Jim 2018 (zwykli inni użytkownicy obniżają lęk; tłok go
+    # nie podnosi, więc spadek efektu przy tłoku to założenie). Wartości liczbowe to założenie do kalibracji (Z9, Z2 2027).
+    "company_on": False,           # False = jak dotąd
+    "company_strength": 0.3,       # maks. względne zmniejszenie czujności (0–1)
+    "company_opt": 5.0,            # liczba spokojnych widocznych osób dająca maksimum efektu
 }
 
 CHOICES = {
@@ -231,6 +240,11 @@ GUI_PARAMETERS = [
         ("scan_amp_deg", "Rozglądanie się: amplituda (°; 0 = brak)"),
         ("scan_period_s", "Rozglądanie się: okres (s)"),
         ("memory_s", "Pamięć widzianych osób (s; 0 = brak)"),
+    ]),
+    ("Obecność innych (Z15)", [
+        ("company_on", "Uspokajająca obecność innych"),
+        ("company_strength", "Maks. zmniejszenie czujności (0–1)"),
+        ("company_opt", "Liczba osób z maks. efektem"),
     ]),
     ("Przestrzeń ścieżki (siła społeczna)", [
         ("path_space", "Ruch 2D w obrysie ścieżek (siła społeczna)"),
@@ -1839,7 +1853,7 @@ class Mover:
 class Phantom(Mover):
     __slots__ = ("vigilance", "adrenaline", "cortisol", "total_adrenaline", "total_cortisol",
                  "total_vigilance", "where_are_they", "where_were_they", "fear_events", "fear", "weights",
-                 "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps")
+                 "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps", "company")
 
     def __init__(self, net, rng, speed, level):
         Mover.__init__(self, net, rng, speed)
@@ -1860,6 +1874,7 @@ class Phantom(Mover):
         self.mem_level = None   # Z4d: ostatnia widziana strefa każdego bota
         self.mem_cycle = None   # Z4d: cykl, w którym bot był ostatnio widziany
         self.jumps = [0, 0, 0, 0, 0]   # liczba skoków strefy o 1, 2, 3, 4 (indeks = wielkość skoku)
+        self.company = 0        # Z15: liczba spokojnych widocznych osób w ostatnim cyklu
 
     def route_weights(self, model):
         # phantom: wspólny graf albo własne wagi z własnej pamięci strachu (fear_scope = "individual")
@@ -1915,6 +1930,21 @@ class Phantom(Mover):
                 jumps[diff] += 1
         return total
 
+    def company_factor(self, model):
+        """Z15: mnożnik czujności od spokojnych widocznych osób (strefa publiczna lub społeczna, bez zbliżenia)."""
+        p = model.p
+        c = 0
+        if self.where_were_they:
+            for was, now in zip(self.where_were_they, self.where_are_they):
+                if 1 <= now <= 2 and now <= was:
+                    c += 1
+        self.company = c
+        opt = float(p["company_opt"])
+        if c == 0 or opt <= 0:
+            return 1.0
+        x = c / opt
+        return 1.0 - float(p["company_strength"]) * x * math.exp(1.0 - x)
+
     def update_gaze(self, model):
         """Z4c: spojrzenie obraca się ku kierunkowi ruchu najwyżej o turn_rate_dps × krok, plus rozglądanie się."""
         p = model.p
@@ -1957,6 +1987,8 @@ class Phantom(Mover):
         self.cortisol = self.cortisol * p["cortisol_cooldown"]
         self.cortisol = self.cortisol + p["cortisol_gain"] * self.adrenaline / ((self.cortisol + 1.0) * (self.cortisol + 1.0))
         self.vigilance = self.required_vigilance()
+        if p["company_on"]:
+            self.vigilance *= self.company_factor(model)
         self.adrenaline = self.adrenaline * p["adrenaline_cooldown"]
         self.adrenaline = self.adrenaline + self.vigilance
         self.where_were_they = self.where_are_they
@@ -3897,6 +3929,37 @@ def test_sfm_width_property_per_edge():
     m = Model({"path_space": True, "bot_nb": 0}, seed=1, roads=r, obstacles=o, boundary=b, extras=inp.extras)
     halves = sorted(m.edge_half)
     assert abs(halves[0] - 1.25) < 1e-9 and abs(halves[-1] - 2.0) < 1e-9, halves
+
+
+# --- Z15: uspokajająca obecność innych (feature/obecnosc-innych) ---
+
+def test_company_off_identical_and_strength_zero_identical():
+    a = Model({"end_cycle": 400}, seed=3).run()
+    b = Model({"end_cycle": 400, "company_on": False, "company_strength": 0.9}, seed=3).run()
+    c = Model({"end_cycle": 400, "company_on": True, "company_strength": 0.0}, seed=3).run()
+    assert a.history == b.history == c.history
+
+
+def test_company_factor_shape():
+    m = _tiny_model({"company_on": True, "company_strength": 0.3, "company_opt": 5.0})
+    ph = m.phantoms[0]
+    def f(was, now):
+        ph.where_were_they, ph.where_are_they = was, now
+        return ph.company_factor(m)
+    assert f([], []) == 1.0 and ph.company == 0
+    assert f([2, 2], [3, 4]) == 1.0                       # tylko zbliżenia: brak spokojnych osób
+    assert abs(f([1] * 5, [1] * 5) - 0.7) < 1e-12 and ph.company == 5   # maksimum przy company_opt
+    assert f([2], [1]) < 1.0 and f([1], [2]) == 1.0       # oddalanie się liczy się, zbliżanie nie
+    assert f([0, 3], [0, 3]) == 1.0                       # niewidoczni i bliscy (strefa 3+) się nie liczą
+    vals = [f([1] * n, [1] * n) for n in (1, 3, 5, 10, 40)]
+    assert vals[2] == min(vals) and vals[0] > vals[2] and vals[3] > vals[2] and vals[4] > 0.99
+
+
+def test_company_lowers_stress_with_bots():
+    a = Model({"end_cycle": 1500, "bot_nb": 30}, seed=2).run()
+    b = Model({"end_cycle": 1500, "bot_nb": 30, "company_on": True, "company_strength": 0.5}, seed=2).run()
+    ta, tb = a.phantoms[0].total_vigilance, b.phantoms[0].total_vigilance
+    assert tb <= ta and b.phantoms[0].company >= 0
 
 
 TESTS = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]
