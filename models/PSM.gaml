@@ -215,7 +215,7 @@ global {
 		0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0];
 	bool visit_avail_on <- true;
 	list<float> visit_avail_adult_workday <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.4, 0.4, 0.4, 0.4,
-		0.4, 0.4, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]   // GUS BCL 2023, tabl. 2: ≈ 0,42 (jak SIPD);
+		0.4, 0.4, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];   // GUS BCL 2023, tabl. 2: ≈ 0,42 (jak SIPD)
 	float visit_t_air <- -999.0;            // −999 = bez pogody (w porcie None)
 	float visit_t_typ <- -999.0;
 	float visit_cold_slope <- 0.016;
