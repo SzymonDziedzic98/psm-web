@@ -155,7 +155,8 @@ DEFAULTS = {
     # (publicznej i społecznej, którzy się nie zbliżają) zmniejszają przyrost czujności od zbliżeń. Kształt odwróconego U:
     # brak efektu przy 0 osobach, maksimum przy company_opt osobach, zanik przy tłoku (tłok i tak podnosi stres zbliżeniami).
     # Źródła kierunku: Jorgensen i in. 2013 (ludzie na scenie obniżają lęk), Arnberger i in. 2017 (starsi wolą ok. 5 osób),
-    # Whyte 1980 (puste miejsca przyciągają niepożądanych). Wartości liczbowe to założenie do kalibracji (Z9, Z2 2027).
+    # Whyte 1980 (puste miejsca przyciągają niepożądanych), Mak & Jim 2018 (zwykli inni użytkownicy obniżają lęk; tłok go
+    # nie podnosi, więc spadek efektu przy tłoku to założenie). Wartości liczbowe to założenie do kalibracji (Z9, Z2 2027).
     "company_on": False,           # False = jak dotąd
     "company_strength": 0.3,       # maks. względne zmniejszenie czujności (0–1)
     "company_opt": 5.0,            # liczba spokojnych widocznych osób dająca maksimum efektu
