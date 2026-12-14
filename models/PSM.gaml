@@ -106,10 +106,12 @@ global {
 	// Z4d: pamięć widzianych osób: niewidoczny bot zachowuje ostatnią strefę przez memory_s sekund; 0 = bez pamięci
 	float memory_s <- 0.0;
 	// Z15: uspokajająca obecność innych: spokojni widoczni ludzie (strefa publiczna/społeczna, bez zbliżenia)
-	// zmniejszają czujność; odwrócone U, maksimum przy company_opt osobach. false = jak dotąd.
+	// zmniejszają czujność. false = jak dotąd. Kształt domyślny "saturation" (nasycenie, bez spadku przy tłoku):
+	// Lis & Zalewska 2024, Nasar & Jones 1997, Mak & Jim 2018, Jorgensen i in. 2013; "inverted_u" tylko wrażliwość.
 	bool company_on <- false;
 	float company_strength <- 0.3;     // maks. względne zmniejszenie czujności
-	float company_opt <- 5.0;          // liczba spokojnych osób z maks. efektem
+	float company_opt <- 5.0;          // [Z] saturation: liczba osób z ok. 2/3 efektu; inverted_u: z maksimum
+	string company_shape <- "saturation";  // "saturation" | "inverted_u"
 	// Z5: ciemność z lamp
 	bool dark_on <- false;
 	string lamps_file <- "";           // SHP z punktami lamp; puste = brak lamp (przy dark_on: pełna ciemność)
@@ -974,7 +976,9 @@ species phantom skills: [pedestrian] {
       company <- c;
       if (c = 0 or company_opt <= 0.0) { return 1.0; }
       float x <- c / company_opt;
-      return 1.0 - company_strength * x * exp(1.0 - x);
+      if (company_shape = "inverted_u") { return 1.0 - company_strength * x * exp(1.0 - x); }
+      // nasycenie: 1 − exp(−ln3·x) = 2/3 przy c = company_opt
+      return 1.0 - company_strength * (1.0 - exp(-ln(3.0) * x));
    }
 
    // grupy: strefa wobec dziecka – widoczność jak dla dorosłego, poziom z odległości / zf (tylko przed phantomem)
@@ -1190,7 +1194,8 @@ experiment Hall  type: gui {
 	parameter "Pamięć widzianych osób (s)" var: memory_s category: "Percepcja";
 	parameter "Uspokajająca obecność innych" var: company_on category: "Obecność innych";
 	parameter "Maks. zmniejszenie czujności" var: company_strength category: "Obecność innych";
-	parameter "Liczba osób z maks. efektem" var: company_opt category: "Obecność innych";
+	parameter "Liczba osób z ok. 2/3 efektu (U: z maksimum)" var: company_opt category: "Obecność innych";
+	parameter "Kształt efektu obecności innych" var: company_shape among: ["saturation", "inverted_u"] category: "Obecność innych";
 	parameter "Liczba botów: fixed / visit / population" var: bot_count_mode among: ["fixed", "visit", "population"] category: "Liczba botów (5c, W-k)";
 	parameter "Mieszkańcy < 65 w 1200 m" var: visit_population category: "Liczba botów (5c, W-k)";
 	parameter "Mieszkańcy 65+ w 900 m" var: visit_population_older category: "Liczba botów (5c, W-k)";

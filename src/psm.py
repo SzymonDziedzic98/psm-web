@@ -181,14 +181,18 @@ DEFAULTS = {
     "season": "summer",            # "winter": krzewy liściaste nie zasłaniają
     "bush_evergreen_share": 1.0,   # zimą: udział zasłaniających przeszkód bez właściwości leaf_cycle
     # Z15: uspokajająca obecność innych ("szczepienie", S 12.12.2026). Spokojni widoczni ludzie w dalszych strefach
-    # (publicznej i społecznej, którzy się nie zbliżają) zmniejszają przyrost czujności od zbliżeń. Kształt odwróconego U:
-    # brak efektu przy 0 osobach, maksimum przy company_opt osobach, zanik przy tłoku (tłok i tak podnosi stres zbliżeniami).
-    # Źródła kierunku: Jorgensen i in. 2013 (ludzie na scenie obniżają lęk), Arnberger i in. 2017 (starsi wolą ok. 5 osób),
-    # Whyte 1980 (puste miejsca przyciągają niepożądanych), Mak & Jim 2018 (zwykli inni użytkownicy obniżają lęk; tłok go
-    # nie podnosi, więc spadek efektu przy tłoku to założenie). Wartości liczbowe to założenie do kalibracji (Z9, Z2 2027).
+    # (publicznej i społecznej, którzy się nie zbliżają) zmniejszają przyrost czujności od zbliżeń.
+    # Kształt domyślny "saturation" (nasycenie, S 12.12.2026, LIT-NOT r01 sekcja C pkt 4): efekt rośnie z liczbą osób
+    # i się wypłaszcza; przy tłoku nie maleje (tłok i tak podnosi stres zbliżeniami). Źródła kierunku i kształtu:
+    # Lis & Zalewska 2024 (więcej ludzi w parku = większe poczucie bezpieczeństwa), Nasar & Jones 1997 (lęk przy braku
+    # innych osób), Mak & Jim 2018 (zwykli inni użytkownicy obniżają lęk; tłok go nie podnosi), Jorgensen i in. 2013
+    # (ludzie na scenie obniżają lęk). "inverted_u" (odwrócone U, maksimum przy company_opt; Arnberger i in. 2017,
+    # Whyte 1980) zostaje tylko jako wariant wrażliwości. Wartości liczbowe to założenie [Z] do kalibracji (Z9, Z2 2027).
     "company_on": False,           # False = jak dotąd
     "company_strength": 0.3,       # maks. względne zmniejszenie czujności (0–1)
-    "company_opt": 5.0,            # liczba spokojnych widocznych osób dająca maksimum efektu
+    "company_opt": 5.0,            # [Z] saturation: liczba osób, przy której efekt osiąga ok. 2/3 maksimum;
+                                   #     inverted_u: liczba osób z maksimum efektu
+    "company_shape": "saturation", # "saturation" | "inverted_u" (wrażliwość)
     # Moduł 5c, decyzja W-k a (S, 4.12.2026): PSM nie ma rotacji odwiedzających; liczba botów w scenariuszu =
     # pula × oczekiwany udział w parku z tego samego wzoru co SIPD (5b/5c) dla danej godziny, miesiąca, dnia i pogody:
     # s_g = min(1, share × S(m) × H_g(h) × G_g(dzień, h) × W_g(Ta) × W_stay,g(Ta) × D_g(h)), g = zwykli / starsi.
@@ -454,6 +458,7 @@ CHOICES = {
     "bush_form": ["clumps", "band"],
     "bush_setback_scope": ["own", "all"],
     "season": ["summer", "winter"],
+    "company_shape": ["saturation", "inverted_u"],
     "bot_count_mode": ["fixed", "visit", "population"],
     "visit_air_mode": ["table", "class"],
 }
@@ -550,7 +555,8 @@ GUI_PARAMETERS = [
     ("Obecność innych (Z15)", [
         ("company_on", "Uspokajająca obecność innych"),
         ("company_strength", "Maks. zmniejszenie czujności (0–1)"),
-        ("company_opt", "Liczba osób z maks. efektem"),
+        ("company_opt", "Liczba osób z ok. 2/3 efektu (U: z maksimum)"),
+        ("company_shape", "Kształt efektu obecności innych"),
     ]),
     ("Przestrzeń ścieżki (siła społeczna)", [
         ("path_space", "Ruch 2D w obrysie ścieżek (siła społeczna)"),
@@ -2355,7 +2361,10 @@ class Phantom(Mover):
         if c == 0 or opt <= 0:
             return 1.0
         x = c / opt
-        return 1.0 - float(p["company_strength"]) * x * math.exp(1.0 - x)
+        if p["company_shape"] == "inverted_u":
+            return 1.0 - float(p["company_strength"]) * x * math.exp(1.0 - x)
+        # nasycenie: 1 − exp(−ln3·x) = 2/3 przy c = company_opt, dąży do 1 przy tłoku
+        return 1.0 - float(p["company_strength"]) * (1.0 - math.exp(-math.log(3.0) * x))
 
     def update_gaze(self, model):
         """Z4c: spojrzenie obraca się ku kierunkowi ruchu najwyżej o turn_rate_dps × krok, plus rozglądanie się."""
@@ -4575,7 +4584,8 @@ def test_company_off_identical_and_strength_zero_identical():
 
 
 def test_company_factor_shape():
-    m = _tiny_model({"company_on": True, "company_strength": 0.3, "company_opt": 5.0})
+    # wariant wrażliwości: odwrócone U z maksimum przy company_opt
+    m = _tiny_model({"company_on": True, "company_strength": 0.3, "company_opt": 5.0, "company_shape": "inverted_u"})
     ph = m.phantoms[0]
     def f(was, now):
         ph.where_were_they, ph.where_are_they = was, now
@@ -4587,6 +4597,25 @@ def test_company_factor_shape():
     assert f([0, 3], [0, 3]) == 1.0                       # niewidoczni i bliscy (strefa 3+) się nie liczą
     vals = [f([1] * n, [1] * n) for n in (1, 3, 5, 10, 40)]
     assert vals[2] == min(vals) and vals[0] > vals[2] and vals[3] > vals[2] and vals[4] > 0.99
+
+
+def test_company_factor_saturation_default():
+    assert DEFAULTS["company_shape"] == "saturation"
+    m = _tiny_model({"company_on": True, "company_strength": 0.3, "company_opt": 5.0})
+    ph = m.phantoms[0]
+    def f(n):
+        ph.where_were_they, ph.where_are_they = [1] * n, [1] * n
+        return ph.company_factor(m)
+    assert f(0) == 1.0
+    assert abs((1.0 - f(5)) / 0.3 - 2.0 / 3.0) < 1e-12   # 2/3 maksimum przy company_opt
+    vals = [f(n) for n in (1, 3, 5, 10, 40)]
+    assert all(a > b for a, b in zip(vals, vals[1:]))      # monotonicznie: więcej osób, mniejsza czujność
+    assert abs(vals[-1] - 0.7) < 1e-3                       # przy tłoku dąży do 1 − strength
+    try:
+        Model({"company_shape": "u"}, seed=1)
+        assert False
+    except ValueError:
+        pass
 
 
 def test_company_lowers_stress_with_bots():
