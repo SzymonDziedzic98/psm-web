@@ -182,7 +182,8 @@ DEFAULTS = {
     # F = H × G × D (D z normalizacją), pobyt skracany upałem (W_stay); boty 1:1 (stres zależy od rzeczywistej gęstości)
     "visit_population": 0,         # mieszkańcy < 65 lat w izochronie sieciowej 1200 m (0 = z visit_park)
     "visit_population_older": 0,   # mieszkańcy 65+ w izochronie 900 m (spis 2021; 0 = z visit_park)
-    "visit_catchment_share": 1.0,  # udział mieszkańców chodzących do TEGO parku (model Huffa; 1 = bez konkurencji)
+    "visit_catchment_share": -1.0,  # udział mieszkańców chodzących do TEGO parku (model Huffa); −1 = wg visit_park
+                                    # (osobno < 65 i 65+, VISIT_CATCHMENT_PARK), a bez parku 1 (bez konkurencji)
     "visit_rate_day_regular": 0.135,  # GUS BCL 2023: na spacerze danego dnia 20–59 lat (12–14%)
     "visit_rate_day_older": 0.254,    # 65+
     "visit_stay_min": 25.0,        # średni pobyt w parku (min); SIPD bank_mean_stay 1000 × 1,5 s; GUS: cały spacer ok. 83 min
@@ -218,6 +219,10 @@ DEFAULTS = {
 # skrypt doktorat/profile_agentow/wejscia_5c_wdrozenie/tabele_wejsciowe_5c.py), te same liczby co w SIPD
 VISIT_POP_PARK = {"staszica": (27415, 3716), "poludniowy": (23056, 4483), "grabiszynski": (14836, 2899),
                   "szczytnicki": (22063, 4827), "zachodni": (24459, 6813)}   # (< 65 w 1200 m, 65+ w 900 m), tamże
+# W-t a (S, 4.12.2026): udział spacerowiczów z izochrony, którzy wybierają TEN park (model Huffa, 164 parki publiczne
+# ≥ 0,5 ha, α 1, β 2, d ≥ 100 m; doktorat/profile_agentow/pula_odwiedzajacych/huff_udzialy.py): (< 65 w 1200 m, 65+ w 900 m)
+VISIT_CATCHMENT_PARK = {"staszica": (0.326, 0.507), "poludniowy": (0.488, 0.706), "grabiszynski": (0.660, 0.740),
+                        "szczytnicki": (0.730, 0.801), "zachodni": (0.657, 0.705)}
 VISIT_OLDER_SHARE_PARK = {"staszica": 0.290, "poludniowy": 0.362, "grabiszynski": 0.365, "szczytnicki": 0.378,
                           "zachodni": 0.413}
 # Wrocław, 15. dzień miesiąca, czas lokalny (NOAA): świt cywilny, wschód, zachód, zmierzch cywilny
@@ -243,9 +248,11 @@ def visit_counts(p):
     Zwraca słownik: n, n_regular, n_older, share_regular, share_older, older_pool_share."""
     if p["bot_count_mode"] not in ("fixed", "visit", "population"):
         raise ValueError("bot_count_mode: fixed / visit / population, nie %s" % p["bot_count_mode"])
-    for k in ("visit_rate_day_regular", "visit_rate_day_older", "visit_catchment_share"):
+    for k in ("visit_rate_day_regular", "visit_rate_day_older"):
         if not 0.0 <= float(p[k]) <= 1.0:
             raise ValueError("%s w [0, 1]" % k)
+    if not (float(p["visit_catchment_share"]) == -1.0 or 0.0 <= float(p["visit_catchment_share"]) <= 1.0):
+        raise ValueError("visit_catchment_share: −1 albo [0, 1]")
     if float(p["visit_stay_min"]) <= 0 or int(p["visit_population"]) < 0 or int(p["visit_population_older"]) < 0:
         raise ValueError("visit_stay_min > 0, visit_population(_older) >= 0")
     for k, n in (("visit_month_factors", 12), ("visit_hour_factors", 24), ("visit_hour_factors_older", 24),
@@ -303,9 +310,11 @@ def visit_counts(p):
         pop, pop_old = int(p["visit_population"]), int(p["visit_population_older"])
         if park and pop == 0 and pop_old == 0:
             pop, pop_old = VISIT_POP_PARK[park]
-        c = float(p["visit_catchment_share"])
+        c = c_old = float(p["visit_catchment_share"])
+        if c < 0:                                # W-t a: udział Huffa wg parku (osobno < 65 i 65+)
+            c, c_old = VISIT_CATCHMENT_PARK[park] if park else (1.0, 1.0)
         e_reg = pop * c * float(p["visit_rate_day_regular"]) * share(False, True)
-        e_old = pop_old * c * float(p["visit_rate_day_older"]) * share(True, True)
+        e_old = pop_old * c_old * float(p["visit_rate_day_older"]) * share(True, True)
         n_reg, n_old = int(math.floor(e_reg + 0.5)), int(math.floor(e_old + 0.5))
         return {"n": n_reg + n_old, "n_regular": n_reg, "n_older": n_old, "share_regular": e_reg / max(1, pop),
                 "share_older": e_old / max(1, pop_old), "older_pool_share": pop_old / max(1, pop + pop_old)}
@@ -435,7 +444,7 @@ GUI_PARAMETERS = [
         ("visit_pool", "Pula odwiedzających (visit)"),
         ("visit_population", "Mieszkańcy < 65 w 1200 m (population)"),
         ("visit_population_older", "Mieszkańcy 65+ w 900 m (population)"),
-        ("visit_catchment_share", "Udział mieszkańców chodzących do tego parku"),
+        ("visit_catchment_share", "Udział mieszkańców chodzących do tego parku (−1 = Huff wg parku)"),
         ("visit_rate_day_regular", "Spacer na dzień – < 65"),
         ("visit_rate_day_older", "Spacer na dzień – 65+"),
         ("visit_stay_min", "Średni pobyt w parku (min)"),
@@ -4373,6 +4382,20 @@ def test_visit_count_population():
     assert abs(s - daily * 25.0 / 60.0) / s < 1e-9, (s, daily)
     half = visit_counts(dict(base, visit_hour=10.0, visit_catchment_share=0.25))
     assert abs(half["n"] - v["n"] / 2.0) <= 1
+
+
+def test_visit_count_huff_by_park():
+    """W-t a: visit_catchment_share = −1 bierze udział Huffa wg parku, osobno < 65 i 65+; bez parku 1."""
+    base = resolved_params({"bot_count_mode": "population", "visit_park": "zachodni", "visit_month": 7,
+                            "visit_weekday": 6, "visit_hour": 10.0})
+    v = visit_counts(base)
+    full = visit_counts(dict(base, visit_catchment_share=1.0))
+    c, c_old = VISIT_CATCHMENT_PARK["zachodni"]
+    assert abs(v["share_regular"] - c * full["share_regular"]) < 1e-12
+    assert abs(v["share_older"] - c_old * full["share_older"]) < 1e-12
+    nopark = resolved_params({"bot_count_mode": "population", "visit_population": 1000, "visit_population_older": 500})
+    one = resolved_params(dict(nopark, visit_catchment_share=1.0))
+    assert visit_counts(nopark)["n"] == visit_counts(one)["n"]
 
 
 TESTS = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]

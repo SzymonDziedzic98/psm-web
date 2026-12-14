@@ -187,7 +187,10 @@ global {
 	// × F_g(h) / Σ_okna F_g × pobyt [h]; F = H × G × D; boty 1:1 (stres zależy od rzeczywistej gęstości)
 	int visit_population <- 0;              // < 65 lat w izochronie 1200 m (0 = z visit_park)
 	int visit_population_older <- 0;        // 65+ w izochronie 900 m (spis 2021)
-	float visit_catchment_share <- 1.0;     // udział mieszkańców chodzących do tego parku (model Huffa)
+	float visit_catchment_share <- -1.0;    // udział mieszkańców chodzących do tego parku (model Huffa); −1 = wg visit_park, bez parku 1
+	// W-t a (S 4.12): udział Huffa wg parku (< 65 w 1200 m, 65+ w 900 m; pula_odwiedzajacych/huff_udzialy.py)
+	map<string, list<float>> visit_catchment_park <- ["staszica"::[0.326, 0.507], "poludniowy"::[0.488, 0.706],
+		"grabiszynski"::[0.660, 0.740], "szczytnicki"::[0.730, 0.801], "zachodni"::[0.657, 0.705]];
 	float visit_rate_day_regular <- 0.135;  // GUS BCL 2023
 	float visit_rate_day_older <- 0.254;
 	float visit_stay_min <- 25.0;           // średni pobyt w parku (min)
@@ -280,9 +283,10 @@ global {
 
 	action visit_bot_count {
 		if !(bot_count_mode in ["fixed", "visit", "population"]) { error "bot_count_mode: fixed / visit / population, nie " + bot_count_mode; }
-		loop v over: [visit_rate_day_regular, visit_rate_day_older, visit_catchment_share] {
-			if (v < 0 or v > 1) { error "visit_rate_day_*, visit_catchment_share w [0, 1]: " + v; }
+		loop v over: [visit_rate_day_regular, visit_rate_day_older] {
+			if (v < 0 or v > 1) { error "visit_rate_day_* w [0, 1]: " + v; }
 		}
+		if !(visit_catchment_share = -1.0 or (visit_catchment_share >= 0 and visit_catchment_share <= 1)) { error "visit_catchment_share: −1 albo [0, 1]"; }
 		if (visit_stay_min <= 0 or visit_population < 0 or visit_population_older < 0) { error "visit_stay_min > 0, visit_population(_older) >= 0"; }
 		if (length(visit_month_factors) != 12 or length(visit_hour_factors) != 24 or length(visit_hour_factors_older) != 24
 			or length(visit_avail_adult_workday) != 24) { error "visit_*: tabele 12 miesięcy i 24 godzin"; }
@@ -295,8 +299,13 @@ global {
 		if (bot_count_mode = "population") {
 			int pop <- visit_population; int pop_old <- visit_population_older;
 			if (pk != "" and pop = 0 and pop_old = 0) { pop <- visit_pop_park[pk][0]; pop_old <- visit_pop_park[pk][1]; }
-			n_reg <- int(floor(pop * visit_catchment_share * visit_rate_day_regular * visit_share(false, true) + 0.5));
-			n_old <- int(floor(pop_old * visit_catchment_share * visit_rate_day_older * visit_share(true, true) + 0.5));
+			float c <- visit_catchment_share; float c_old <- visit_catchment_share;
+			if (c < 0) {                         // W-t a: udział Huffa wg parku
+				c <- pk != "" ? visit_catchment_park[pk][0] : 1.0;
+				c_old <- pk != "" ? visit_catchment_park[pk][1] : 1.0;
+			}
+			n_reg <- int(floor(pop * c * visit_rate_day_regular * visit_share(false, true) + 0.5));
+			n_old <- int(floor(pop_old * c_old * visit_rate_day_older * visit_share(true, true) + 0.5));
 		} else {
 			n_old <- int(floor(visit_pool * old_sh * visit_share(true, false) + 0.5));
 			n_reg <- int(floor(visit_pool * (1.0 - old_sh) * visit_share(false, false) + 0.5));
@@ -937,7 +946,7 @@ experiment Hall  type: gui {
 	parameter "Liczba botów: fixed / visit / population" var: bot_count_mode among: ["fixed", "visit", "population"] category: "Liczba botów (5c, W-k)";
 	parameter "Mieszkańcy < 65 w 1200 m" var: visit_population category: "Liczba botów (5c, W-k)";
 	parameter "Mieszkańcy 65+ w 900 m" var: visit_population_older category: "Liczba botów (5c, W-k)";
-	parameter "Udział mieszkańców chodzących do tego parku" var: visit_catchment_share category: "Liczba botów (5c, W-k)";
+	parameter "Udział mieszkańców chodzących do tego parku (−1 = Huff wg parku)" var: visit_catchment_share category: "Liczba botów (5c, W-k)";
 	parameter "Spacer na dzień – < 65" var: visit_rate_day_regular category: "Liczba botów (5c, W-k)";
 	parameter "Spacer na dzień – 65+" var: visit_rate_day_older category: "Liczba botów (5c, W-k)";
 	parameter "Średni pobyt w parku (min)" var: visit_stay_min category: "Liczba botów (5c, W-k)";
