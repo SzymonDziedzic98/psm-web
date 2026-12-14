@@ -80,6 +80,16 @@ global {
 	float bot_child_share <- 0.4;            // udział grup 2+ z dzieckiem [założenie]
 	float bot_child_speed_factor <- 0.8;     // mnożnik prędkości dziecka (Rygelová 2023)
 	float child_zone_factor <- 1.0;          // strefy Halla wobec dziecka × czynnik (przed phantomem)
+	// płeć (jak _setup_sex w porcie; domyślnie wyłączona = wynik jak dotąd; decyzje P-a..P-g = a, 2.12.2026)
+	bool sex_on <- false;
+	float bot_female_share <- 0.5;           // udział kobiet wśród botów [założenie]
+	float male_zone_factor <- 1.2;           // odległość do bota-mężczyzny / czynnik (Ruggiero 2021, Iachini 2014)
+	string phantom_sex <- "F";               // płeć phantoma: F / M
+	float phantom_female_zone_factor <- 1.03;   // phantom-kobieta: strefy × (Sorokowska 2017; czułość 1,6)
+	float phantom_female_cortisol_gain <- 1.0;  // phantom-kobieta: przyrost kortyzolu × (czułość 1,2; Grillon 2008)
+	float dark_female_factor <- 1.0;         // phantom-kobieta, bot w ciemności: strefy × (czułość 1,3) [założenie]
+	float speed_factor_female <- 0.95;       // prędkość kobiet × (Bohannon, Andrews 2011)
+	float speed_factor_female_older <- 0.90; // boty older-kobiety ×
 	graph bike_network;
 	list<road> bike_roads <- [];
 	// Z4, Z4b: stożek widzenia i strefy za plecami
@@ -230,6 +240,8 @@ global {
 				}
 			}
 		}
+		// płeć (po typach botów, przed przestrzenią ścieżki i grupami)
+		if (sex_on) { do setup_sex; }
 		// Z14: wolna przestrzeń odcinków (bufor o połowę szerokości), sąsiedztwo, parametry skilla pedestrian
 		if (path_space) {
 			ask road {
@@ -270,6 +282,29 @@ global {
 		do rebuild_graph;
 		// <<< FEEDBACK
     }
+
+	// płeć: boty i phantom (jak _setup_sex w porcie; GAML: wspólny generator, porównanie statystyczne)
+	action setup_sex {
+		if (bot_female_share < 0 or bot_female_share > 1) { error "bot_female_share w [0, 1]"; }
+		if (min([male_zone_factor, phantom_female_zone_factor, phantom_female_cortisol_gain, dark_female_factor,
+				speed_factor_female, speed_factor_female_older]) <= 0) { error "czynniki płci > 0"; }
+		if (!(phantom_sex in ["F", "M"])) { error "phantom_sex: F albo M"; }
+		ask bot {
+			sex <- flip(bot_female_share) ? "F" : "M";
+			if (sex = "M") { zf <- male_zone_factor; }
+			else if (kind = "walk") { speed <- speed * speed_factor_female; }
+			else if (kind = "older") { speed <- speed * speed_factor_female_older; }
+		}
+		ask phantom {
+			sex <- phantom_sex;
+			if (sex = "F") {
+				speed <- speed * speed_factor_female;
+				zself <- phantom_female_zone_factor;
+				cgain <- phantom_female_cortisol_gain;
+				dark_f <- dark_female_factor;
+			}
+		}
+	}
 
 	// grupy: podział pieszych botów na jednostki (jak _setup_bot_groups w porcie)
 	action setup_bot_groups {
@@ -375,7 +410,8 @@ species bot skills: [pedestrian] {
 	string kind <- "walk";   // Z3b, Z12: walk / older / run / bike; grupy: child
 	bot lead_bot <- nil;     // grupy: lider, z którym bot idzie
 	list<bot> followers <- [];   // grupy: członkowie i dzieci lidera
-	float zf <- 1.0;         // grupy: mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor)
+	float zf <- 1.0;         // grupy: mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor; płeć: male_zone_factor)
+	string sex <- "";        // płeć: F / M ("" = wyłączona albo dziecko)
 
 	// Z14: start w losowym miejscu przekroju ścieżki (do 20 prób bez nakładania), ciało = punkt, parametry SFM
 	action setup_space(list<point> placed) {
@@ -470,6 +506,10 @@ species phantom skills: [pedestrian] {
 
    list<int> where_are_they <- [];
    list<int> where_were_they <- [];
+   string sex <- "";        // płeć phantoma ("" = wyłączona)
+   float zself <- 1.0;      // płeć: mnożnik stref phantoma
+   float cgain <- 1.0;      // płeć: mnożnik przyrostu kortyzolu
+   float dark_f <- 1.0;     // płeć: mnożnik stref wobec bota w ciemności
 
    geometry public_perception_geometry  update: circle(public, location)  masked_by obstacle;
    geometry social_perception_geometry  update: circle(social, location)  masked_by obstacle;
@@ -506,7 +546,7 @@ species phantom skills: [pedestrian] {
    list<int> mem_cycle <- [];
 
    reflex update_psychophysiology {
-      where_are_they <- bot collect ((each.zf = 1.0) ? distance_number(each.location) : distance_number_z(each.location, each.zf));
+      where_are_they <- bot collect ((each.zf * zself = 1.0 and dark_f = 1.0) ? distance_number(each.location) : distance_number_z(each.location, each.zf * zself));
       if (memory_s > 0.0) {
          if (length(mem_level) != length(where_are_they)) {
             mem_level <- list_with(length(where_are_they), 0);
@@ -524,7 +564,7 @@ species phantom skills: [pedestrian] {
       }
 
       cortisol <- cortisol * cortisol_cooldown;
-      cortisol <- cortisol + 0.2*adrenaline / ((cortisol + 1.0)*(cortisol + 1.0));
+      cortisol <- cortisol + 0.2 * cgain * adrenaline / ((cortisol + 1.0)*(cortisol + 1.0));
 
       vigilance <- required_vigilance();
 
@@ -593,6 +633,10 @@ species phantom skills: [pedestrian] {
          if (off > fov_deg / 2.0) { return z; }
       }
       d <- d / zfac;
+      if (dark_f != 1.0 and dark_on) {          // płeć: phantom-kobieta wobec bota poza kręgiem lampy
+         lamp l <- lamp closest_to loc;
+         if (l = nil or (l distance_to loc) > lamp_radius) { d <- d / dark_f; }
+      }
       return (d <= intimate) ? 4 : ((d <= personal) ? 3 : ((d <= social) ? 2 : ((d <= public) ? 1 : 0)));
    }
 
@@ -745,6 +789,15 @@ experiment Hall  type: gui {
 	parameter "Udział grup z dzieckiem (wśród 2+)" var: bot_child_share category: "Grupy i dzieci";
 	parameter "Mnożnik prędkości dziecka" var: bot_child_speed_factor category: "Grupy i dzieci";
 	parameter "Strefy wobec dziecka × czynnik" var: child_zone_factor category: "Grupy i dzieci";
+	parameter "Płeć botów i phantoma" var: sex_on category: "Płeć";
+	parameter "Udział kobiet wśród botów" var: bot_female_share min: 0.0 max: 1.0 category: "Płeć";
+	parameter "Strefy wobec mężczyzny × czynnik" var: male_zone_factor category: "Płeć";
+	parameter "Płeć phantoma (F / M)" var: phantom_sex among: ["F", "M"] category: "Płeć";
+	parameter "Phantom-kobieta: strefy × czynnik" var: phantom_female_zone_factor category: "Płeć";
+	parameter "Phantom-kobieta: kortyzol × czynnik" var: phantom_female_cortisol_gain category: "Płeć";
+	parameter "Phantom-kobieta: strefy w ciemności × czynnik" var: dark_female_factor category: "Płeć";
+	parameter "Mnożnik prędkości – kobiety" var: speed_factor_female category: "Płeć";
+	parameter "Mnożnik prędkości – starsze kobiety" var: speed_factor_female_older category: "Płeć";
 	parameter "Kąt stożka widzenia (°)" var: fov_deg category: "Percepcja";
 	parameter "Mnożnik stref za plecami" var: rear_factor category: "Percepcja";
 	parameter "Strefy za plecami (od intymnej)" var: rear_zones category: "Percepcja";

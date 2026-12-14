@@ -122,6 +122,17 @@ DEFAULTS = {
     "bot_child_share": 0.4,        # udział grup 2+ z dzieckiem (1 dziecko w parze, 1–2 w grupie 3+) [założenie]
     "bot_child_speed_factor": 0.8,  # mnożnik prędkości dziecka (6 lat 1,13 m/s, Rygelová 2023)
     "child_zone_factor": 1.0,      # strefy Halla wobec dziecka × czynnik (przed phantomem); 0,5 = wrażliwość (Fry, Willis 1971)
+    # Płeć (gałąź feature/plec; domyślnie wyłączona = wynik jak dotąd). Decyzje P-a..P-g = a (2.12.2026);
+    # źródła: doktorat/profile_agentow/plec_propozycja_2026-12-02.md
+    "sex_on": False,
+    "bot_female_share": 0.5,       # udział kobiet wśród dorosłych botów pieszych [założenie]
+    "male_zone_factor": 1.2,       # odległość do bota-mężczyzny / czynnik (od mężczyzny dystans ×1,18–1,26: Ruggiero 2021, Iachini 2014)
+    "phantom_sex": "F",            # płeć phantoma: F / M
+    "phantom_female_zone_factor": 1.03,  # phantom-kobieta: strefy × czynnik (Sorokowska 2017; czułość 1,6: Iachini 2014)
+    "phantom_female_cortisol_gain": 1.0,  # phantom-kobieta: cortisol_gain × (czułość 1,2; kierunek z Grillon 2008)
+    "dark_female_factor": 1.0,     # phantom-kobieta, bot w ciemności (poza lampą): strefy × (czułość 1,3) [założenie]
+    "speed_factor_female": 0.95,   # prędkość kobiet × (Bohannon, Andrews 2011), phantom i boty walk
+    "speed_factor_female_older": 0.90,  # boty older-kobiety ×
     # Z4/Z4b: stożek widzenia phantoma i strefy "za plecami"
     "fov_deg": 360.0,              # kąt stożka widzenia; 360 = jak dotąd (okręgi)
     "rear_factor": 1.0,            # mnożnik promieni stref poza stożkiem (Yu i in. 2020: tył ≈ 0,6 przodu)
@@ -240,6 +251,17 @@ GUI_PARAMETERS = [
         ("bot_child_speed_factor", "Mnożnik prędkości dziecka"),
         ("child_zone_factor", "Strefy wobec dziecka × czynnik"),
     ]),
+    ("Płeć", [
+        ("sex_on", "Płeć botów i phantoma"),
+        ("bot_female_share", "Udział kobiet wśród botów"),
+        ("male_zone_factor", "Strefy wobec mężczyzny × czynnik"),
+        ("phantom_sex", "Płeć phantoma (F / M)"),
+        ("phantom_female_zone_factor", "Phantom-kobieta: strefy × czynnik"),
+        ("phantom_female_cortisol_gain", "Phantom-kobieta: kortyzol × czynnik"),
+        ("dark_female_factor", "Phantom-kobieta: strefy w ciemności × czynnik"),
+        ("speed_factor_female", "Mnożnik prędkości – kobiety"),
+        ("speed_factor_female_older", "Mnożnik prędkości – starsze kobiety"),
+    ]),
     ("Percepcja phantoma", [
         ("fov_deg", "Kąt stożka widzenia (°; 360 = okręgi)"),
         ("rear_factor", "Mnożnik stref za plecami"),
@@ -293,6 +315,8 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "bot_older_share", "bot_older_speed_factor", "bot_run_share", "bot_run_speed_kmh", "bot_run_speed_sd",
                 "bot_bike_share", "bot_bike_speed_kmh", "bot_bike_speed_sd", "bike_paths_only",
                 "bot_group_on", "bot_group_shares", "bot_group_speed_penalty", "bot_child_share", "bot_child_speed_factor",
+                "sex_on", "bot_female_share", "male_zone_factor", "phantom_sex", "phantom_female_zone_factor",
+                "speed_factor_female", "speed_factor_female_older",
                 "fov_deg", "rear_factor", "rear_zones", "scan_amp_deg", "dark_on", "path_space", "path_width_m", "lamp_radius", "season", "bush_evergreen_share"}
 
 
@@ -1774,7 +1798,7 @@ class Obstacles:
 
 class Mover:
     __slots__ = ("edge", "s", "loc", "heading", "speed", "target", "target_loc", "route", "route_ver", "kind", "odo",
-                 "vel", "wps", "wpi", "road", "lead", "followers", "zf")
+                 "vel", "wps", "wpi", "road", "lead", "followers", "zf", "sex")
 
     def __init__(self, net, rng, speed):
         self.edge, self.s = net.random_location(rng)
@@ -1792,7 +1816,8 @@ class Mover:
         self.road = None            # Z14: krawędź bieżącego punktu trasy (rejestracja jak agents_on w GAMA)
         self.lead = None            # grupy: lider, z którym bot idzie (None = sam albo lider)
         self.followers = []         # grupy: członkowie i dzieci lidera
-        self.zf = 1.0               # mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor)
+        self.zf = 1.0               # mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor; płeć: male_zone_factor)
+        self.sex = None             # płeć: "F" / "M" (None = wyłączona albo dziecko)
 
     def follow(self, lead):
         """Grupy: członek w miejscu lidera (bez szyku: 0,5–0,8 m << strefy Halla × 4)."""
@@ -1866,7 +1891,7 @@ class Mover:
 class Phantom(Mover):
     __slots__ = ("vigilance", "adrenaline", "cortisol", "total_adrenaline", "total_cortisol",
                  "total_vigilance", "where_are_they", "where_were_they", "fear_events", "fear", "weights",
-                 "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps")
+                 "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps", "zself", "cgain", "dark_f")
 
     def __init__(self, net, rng, speed, level):
         Mover.__init__(self, net, rng, speed)
@@ -1887,6 +1912,9 @@ class Phantom(Mover):
         self.mem_level = None   # Z4d: ostatnia widziana strefa każdego bota
         self.mem_cycle = None   # Z4d: cykl, w którym bot był ostatnio widziany
         self.jumps = [0, 0, 0, 0, 0]   # liczba skoków strefy o 1, 2, 3, 4 (indeks = wielkość skoku)
+        self.zself = 1.0        # płeć: mnożnik stref phantoma (kobieta: phantom_female_zone_factor)
+        self.cgain = 1.0        # płeć: mnożnik cortisol_gain
+        self.dark_f = 1.0       # płeć: mnożnik stref wobec bota w ciemności
 
     def route_weights(self, model):
         # phantom: wspólny graf albo własne wagi z własnej pamięci strachu (fear_scope = "individual")
@@ -1907,8 +1935,10 @@ class Phantom(Mover):
             return 0
         if not model.obstacles.visible(self.loc, q, model._ignore):
             return 0
-        if zf != 1.0:               # grupy: strefy wobec dziecka × child_zone_factor (tylko przed phantomem)
+        if zf != 1.0:               # grupy i płeć: strefy × czynnik (dziecko, mężczyzna, phantom-kobieta; tylko z przodu)
             d = d / zf
+        if self.dark_f != 1.0 and model.lamps is not None and not model.lit(q):
+            d = d / self.dark_f     # płeć: phantom-kobieta wobec bota w ciemności
         if d <= p["intimate"]:
             return 4
         if d <= p["personal"]:
@@ -1980,11 +2010,12 @@ class Phantom(Mover):
         model._ignore = model.obstacles.containing(self.loc)
         if model.cone_half is not None:
             self.update_gaze(model)
-        self.where_are_they = [self.distance_number(model, b.loc, b.zf) for b in model.bots]
+        zs = self.zself
+        self.where_are_they = [self.distance_number(model, b.loc, b.zf * zs) for b in model.bots]
         if float(p["memory_s"]) > 0:
             self.remember(model)
         self.cortisol = self.cortisol * p["cortisol_cooldown"]
-        self.cortisol = self.cortisol + p["cortisol_gain"] * self.adrenaline / ((self.cortisol + 1.0) * (self.cortisol + 1.0))
+        self.cortisol = self.cortisol + p["cortisol_gain"] * self.cgain * self.adrenaline / ((self.cortisol + 1.0) * (self.cortisol + 1.0))
         self.vigilance = self.required_vigilance()
         self.adrenaline = self.adrenaline * p["adrenaline_cooldown"]
         self.adrenaline = self.adrenaline + self.vigilance
@@ -2356,6 +2387,8 @@ class Model:
         self.phantoms = [Phantom(self.net, self.rng, float(p["phantom_speed_kmh"]) * kmh, float(p["initial_level"]))
                          for _ in range(int(p["phantom_nb"]))]
         self._assign_bot_types(extras.get("bike_lines") or [])
+        if p["sex_on"]:
+            self._setup_sex()
         self._setup_space(extras.get("width_lines") or [])
         self.group_leads = []
         if p["bot_group_on"]:
@@ -2401,6 +2434,39 @@ class Model:
                         b.edge, b.s = e, prng.uniform(0.0, e.length)
                         b.loc, b.heading = e.point_at(b.s)
                         b.target, b.target_loc, b.route = (e, b.s), b.loc, None
+
+    def _setup_sex(self):
+        """Płeć: boty piesze (walk, older; biegacze i rowerzyści też dostają płeć, bez zmiany prędkości) z osobnego
+        generatora (seed ^ 0x5E70); bot-mężczyzna: zf = male_zone_factor; phantom wg phantom_sex. Przy wyłączonej
+        płci nic się nie losuje."""
+        p = self.p
+        if not 0.0 <= float(p["bot_female_share"]) <= 1.0:
+            raise ValueError("bot_female_share w [0, 1]")
+        for k in ("male_zone_factor", "phantom_female_zone_factor", "phantom_female_cortisol_gain", "dark_female_factor",
+                  "speed_factor_female", "speed_factor_female_older"):
+            if float(p[k]) <= 0:
+                raise ValueError("%s > 0" % k)
+        if str(p["phantom_sex"]) not in ("F", "M"):
+            raise ValueError("phantom_sex: F albo M")
+        srng = random.Random(self.seed ^ 0x5E70)
+        for b in self.bots:
+            b.sex = "F" if srng.random() < float(p["bot_female_share"]) else "M"
+            if b.sex == "M":
+                b.zf = float(p["male_zone_factor"])
+            elif b.kind == "walk":
+                b.speed *= float(p["speed_factor_female"])
+            elif b.kind == "older":
+                b.speed *= float(p["speed_factor_female_older"])
+        if str(p["phantom_sex"]) == "F":
+            for ph in self.phantoms:
+                ph.sex = "F"
+                ph.speed *= float(p["speed_factor_female"])
+                ph.zself = float(p["phantom_female_zone_factor"])
+                ph.cgain = float(p["phantom_female_cortisol_gain"])
+                ph.dark_f = float(p["dark_female_factor"])
+        else:
+            for ph in self.phantoms:
+                ph.sex = "M"
 
     def _setup_bot_groups(self):
         """Grupy: podział pieszych botów (walk, older) na jednostki wg bot_group_shares; w grupie 2+ z p =
@@ -4014,6 +4080,56 @@ def test_child_zone_factor():
         return
     assert ph.distance_number(m, q) == 3
     assert ph.distance_number(m, q, 0.5) == 2                         # strefy × 0,5: ta sama odległość dalej
+
+
+
+def test_sex_off_and_neutral():
+    """Płeć z osobnego generatora: przy czynnikach 1,0 przebieg jak bez płci; domyślnie wyłączona nic nie losuje."""
+    base = {"bot_nb": 40, "end_cycle": 120, "bot_group_on": True, "bot_older_share": 0.3}
+    a = Model(dict(base), seed=5)
+    neutral = dict(base, sex_on=True, male_zone_factor=1.0, phantom_female_zone_factor=1.0, speed_factor_female=1.0,
+                   speed_factor_female_older=1.0)
+    b = Model(neutral, seed=5)
+    assert all(x.sex is None for x in a.bots) and a.phantoms[0].sex is None
+    assert any(x.sex == "F" for x in b.bots) and any(x.sex == "M" for x in b.bots) and b.phantoms[0].sex == "F"
+    for _ in range(120):
+        a.step()
+        b.step()
+    pa, pb = a.phantoms[0], b.phantoms[0]
+    assert (pa.total_adrenaline, pa.total_cortisol, pa.loc) == (pb.total_adrenaline, pb.total_cortisol, pb.loc)
+
+
+def test_sex_factors():
+    m = Model({"bot_nb": 400, "end_cycle": 5, "sex_on": True, "bot_older_share": 0.3, "planting": "none"}, seed=2)
+    p = m.p
+    men = [b for b in m.bots if b.sex == "M"]
+    assert 0.4 < len(men) / len(m.bots) < 0.6
+    assert all(b.zf == p["male_zone_factor"] for b in men)
+    assert all(b.zf == 1.0 for b in m.bots if b.sex == "F")
+    ref = Model({"bot_nb": 400, "end_cycle": 5, "bot_older_share": 0.3, "planting": "none"}, seed=2)
+    for b, r in zip(m.bots, ref.bots):
+        f = {"walk": p["speed_factor_female"], "older": p["speed_factor_female_older"]}.get(b.kind, 1.0) \
+            if b.sex == "F" else 1.0
+        assert abs(b.speed - r.speed * f) < 1e-12
+    ph = m.phantoms[0]
+    assert ph.zself == p["phantom_female_zone_factor"] and abs(ph.speed - ref.phantoms[0].speed * 0.95) < 1e-12
+    mm = Model({"bot_nb": 1, "end_cycle": 5, "sex_on": True, "phantom_sex": "M"}, seed=2)
+    assert mm.phantoms[0].zself == 1.0 and mm.phantoms[0].cgain == 1.0
+    for bad in ({"phantom_sex": "X"}, {"bot_female_share": 1.5}, {"male_zone_factor": 0.0}):
+        try:
+            Model(dict({"bot_nb": 2, "sex_on": True}, **bad), seed=1)
+        except ValueError:
+            continue
+        raise AssertionError("niepoprawne parametry płci powinny być zablokowane: %s" % bad)
+
+
+def test_sex_cortisol_gain():
+    m = _tiny_model({"sex_on": True, "phantom_female_cortisol_gain": 1.5})
+    ph = m.phantoms[0]
+    c, a = ph.cortisol, ph.adrenaline
+    ph.update_psychophysiology(m)
+    c1 = c * m.p["cortisol_cooldown"]
+    assert abs(ph.cortisol - (c1 + m.p["cortisol_gain"] * 1.5 * a / (c1 + 1) ** 2)) < 1e-12
 
 
 TESTS = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]
