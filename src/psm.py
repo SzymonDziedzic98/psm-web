@@ -235,6 +235,16 @@ DEFAULTS = {
     "visit_air_mode": "table",     # "table" = typowy dzień miesiąca; "class" = cały dzień w klasie visit_air_class
     "visit_air_class": 4,          # PIJP 0 bardzo dobry … 5 bardzo zły
     "visit_air_mullan": [1.0, 1.0, 0.94, 0.90, 0.78, 0.62],   # mnożnik wg klasy (Mullan; przypisanie S)
+    # R5 (S 7.12.2026; Picascia i Mitchell 2022): tolerancja składu odwiedzających, równowaga długookresowa reguły SIPD.
+    # W SIPD osoba wrażliwa po wizycie z udziałem „innych” > t_i obniża skłonność ×(1 − a) aż do m_min, a po wizycie
+    # w tolerancji wraca do 1. Po wielu dniach osoby z t_i < s mają m = m_min, pozostałe m = 1, więc liczba obecnych
+    # z grupy g × M_g = 1 − Φ((s_g − mu) / sd)·(1 − m_min), gdzie s_g = udział innych grup wśród obecnych; punkt stały
+    # liczony iteracyjnie (s zależy od M). Tylko tryby visit / population; grupy: regular (< 65) i older (65+).
+    "visit_social_on": False,
+    "visit_social_groups": ["older"],
+    "visit_social_tol_mu": 0.5,
+    "visit_social_tol_sd": 0.05,
+    "visit_social_m_min": 0.05,
 }
 # Moduł 5c (W-r): udział starszych wśród spacerowiczów wg parku (spis 2021 + GUS BCL 2023;
 # skrypt doktorat/profile_agentow/wejscia_5c_wdrozenie/tabele_wejsciowe_5c.py), te same liczby co w SIPD
@@ -262,6 +272,43 @@ def _visit_dark(t, d, month):
     if dw < t < sr:
         return d + (1.0 - d) * (t - dw) / (sr - dw)
     return d
+
+
+def _phi(x):
+    """Dystrybuanta N(0, 1) przez erf Abramowitza i Steguna 7.1.26 (błąd < 1,5e-7; ten sam wzór w GAML)."""
+    z = abs(x) / math.sqrt(2.0)
+    t = 1.0 / (1.0 + 0.3275911 * z)
+    erf = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t \
+        * math.exp(-z * z)
+    return 0.5 * (1.0 + (erf if x >= 0 else -erf))
+
+
+def _visit_social(p, e_reg, e_old):
+    """R5: mnożniki (M_regular, M_older) obecnych w równowadze reguły tolerancji (1, 1 przy wyłączonym)."""
+    if not p["visit_social_on"]:
+        return 1.0, 1.0
+    groups = list(p["visit_social_groups"])
+    if not groups or any(g not in ("regular", "older") for g in groups):
+        raise ValueError("visit_social_groups: regular / older")
+    mu, sd, mmin = float(p["visit_social_tol_mu"]), float(p["visit_social_tol_sd"]), float(p["visit_social_m_min"])
+    if sd < 0 or not 0.0 < mmin <= 1.0:
+        raise ValueError("R5: visit_social_tol_sd >= 0, visit_social_m_min w (0, 1]")
+
+    def over(sh):                                # udział osób z t_i < sh
+        if sd == 0:
+            return 1.0 if sh > mu else 0.0
+        return _phi((sh - mu) / sd)
+    mr = mo = 1.0
+    for _ in range(500):
+        tot = e_reg * mr + e_old * mo
+        if tot <= 0:
+            break
+        nr = 1.0 - over(e_old * mo / tot) * (1.0 - mmin) if "regular" in groups else 1.0
+        no = 1.0 - over(e_reg * mr / tot) * (1.0 - mmin) if "older" in groups else 1.0
+        if abs(nr - mr) < 1e-12 and abs(no - mo) < 1e-12:
+            break
+        mr, mo = nr, no
+    return mr, mo
 
 
 def _visit_air(p, month, h):
@@ -359,11 +406,17 @@ def visit_counts(p):
             c, c_old = VISIT_CATCHMENT_PARK[park] if park else (1.0, 1.0)
         e_reg = pop * c * float(p["visit_rate_day_regular"]) * share(False, True)
         e_old = pop_old * c_old * float(p["visit_rate_day_older"]) * share(True, True)
+        if p["visit_social_on"]:                 # R5: równowaga tolerancji składu
+            mr, mo = _visit_social(p, e_reg, e_old)
+            e_reg, e_old = e_reg * mr, e_old * mo
         n_reg, n_old = int(math.floor(e_reg + 0.5)), int(math.floor(e_old + 0.5))
         return {"n": n_reg + n_old, "n_regular": n_reg, "n_older": n_old, "share_regular": e_reg / max(1, pop),
                 "share_older": e_old / max(1, pop_old), "older_pool_share": pop_old / max(1, pop + pop_old)}
     pool = int(p["visit_pool"])
     s_reg, s_old = share(False), share(True)
+    if p["visit_social_on"]:                     # R5: równowaga tolerancji składu
+        mr, mo = _visit_social(p, pool * (1.0 - old_sh) * s_reg, pool * old_sh * s_old)
+        s_reg, s_old = s_reg * mr, s_old * mo
     n_old = int(math.floor(pool * old_sh * s_old + 0.5))         # zaokrąglenie połówek w górę (jak round w GAML)
     n_reg = int(math.floor(pool * (1.0 - old_sh) * s_reg + 0.5))
     return {"n": n_reg + n_old, "n_regular": n_reg, "n_older": n_old, "share_regular": s_reg,
@@ -504,6 +557,8 @@ GUI_PARAMETERS = [
         ("visit_avail_on", "Dostępność w dni robocze"),
         ("visit_stay_heat_on", "Upał skraca pobyt"),
         ("visit_dark_on", "Ciemność"),
+        ("visit_social_on", "R5: tolerancja składu odwiedzających"),
+        ("visit_social_tol_mu", "R5: średnia tolerancja t"),
         ("visit_air_on", "Powietrze (wrażliwość)"),
         ("visit_air_file", "Plik powietrza (air_hourly.csv)"),
         ("visit_air_mode", "Powietrze: table / class"),
@@ -554,6 +609,7 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "visit_older_pool_share", "visit_park", "visit_t_air", "visit_t_typ", "visit_avail_on",
                 "visit_stay_heat_on", "visit_dark_on", "visit_population", "visit_population_older",
                 "visit_catchment_share", "visit_rate_day_regular", "visit_rate_day_older", "visit_stay_min",
+                "visit_social_on", "visit_social_tol_mu", "visit_social_tol_sd", "visit_social_m_min",
                 "visit_air_on", "visit_air_file", "visit_air_mode", "visit_air_class", "noise_on", "noise_default_db",
                 "noise_l0", "noise_beta_path", "noise_bots_avoid", "att_stop_on", "att_stop_p", "att_stop_min_s", "att_stop_max_s"}
 
@@ -4560,6 +4616,29 @@ def _env_model(params=None, seed=1):
     pp = {"bot_nb": 0, "phantom_nb": 1}
     pp.update(params or {})
     return Model(pp, seed=seed, roads=_square_net(), obstacles=[], boundary=[], extras={"env_lines": _env_lines()})
+
+
+def test_visit_social_equilibrium():
+    """R5: Φ zgodne z erf; przy t ≈ 0 starsi spadają do m_min; przy t ≈ 1 bez zmian; punkt stały spełnia równanie."""
+    for x in (-2.0, -0.3, 0.0, 0.7, 2.5):
+        assert abs(_phi(x) - 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))) < 2e-7
+    base = resolved_params({"bot_count_mode": "population", "visit_park": "zachodni", "visit_month": 7,
+                            "visit_weekday": 6, "visit_hour": 10.0})
+    v0 = visit_counts(base)
+    assert visit_counts(dict(base, visit_social_on=True, visit_social_tol_mu=1.0, visit_social_tol_sd=0.0)) == v0
+    lo = visit_counts(dict(base, visit_social_on=True, visit_social_tol_mu=0.0, visit_social_tol_sd=0.0))
+    assert abs(lo["share_older"] - 0.05 * v0["share_older"]) < 1e-12 and lo["n_regular"] == v0["n_regular"]
+    p = dict(base, visit_social_on=True, visit_social_tol_mu=0.6, visit_social_tol_sd=0.05)
+    er, eo = 100.0, 60.0
+    mr, mo = _visit_social(p, er, eo)
+    s = er * mr / (er * mr + eo * mo)
+    assert mr == 1.0 and abs(mo - (1.0 - _phi((s - 0.6) / 0.05) * 0.95)) < 1e-9 and 0.05 < mo < 1.0
+    try:
+        _visit_social(dict(p, visit_social_groups=["youth"]), er, eo)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("R5: zła grupa przyjęta")
 
 
 def test_env_off_is_inert():
