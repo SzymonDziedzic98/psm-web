@@ -46,7 +46,7 @@ def _rules(p):
         ("fear_spacing", r"empty\(fear at_distance [0-9.]+\)", "empty(fear at_distance %s)" % _num(p["fear_spacing"]), 1),
         ("adrenaline_cooldown", r"float adrenaline_cooldown <- [0-9.]+;", "float adrenaline_cooldown <- %s;" % _num(p["adrenaline_cooldown"]), 1),
         ("cortisol_cooldown", r"float cortisol_cooldown <- [0-9.]+;", "float cortisol_cooldown <- %s;" % _num(p["cortisol_cooldown"]), 1),
-        ("cortisol_gain", r"cortisol <- cortisol \+ [0-9.]+\*adrenaline", "cortisol <- cortisol + %s*adrenaline" % _num(p["cortisol_gain"]), 1),
+        ("cortisol_gain", r"cortisol <- cortisol \+ [0-9.]+ \* cgain \* adrenaline", "cortisol <- cortisol + %s * cgain * adrenaline" % _num(p["cortisol_gain"]), 1),   # od gałęzi feature/plec: × cgain
         ("initial_level", r"float (vigilance|adrenaline|cortisol) <- [0-9.]+;",
          lambda m: "float %s <- %s;" % (m.group(1), _num(p["initial_level"])), 3),
     ]
@@ -78,7 +78,11 @@ SAME_NAME = [("end_cycle", "int"), ("phantom_speed_kmh", "float"), ("bot_speed_k
              ("bush_evergreen_share", "float"), ("path_space", "bool"), ("path_width_m", "float"), ("sfm_A_ped", "float"),
              ("sfm_B_ped", "float"), ("sfm_relax", "float"), ("sfm_gamma", "float"), ("sfm_lambda", "float"),
              ("sfm_k", "float"), ("sfm_kappa", "float"), ("ped_consideration_m", "float"),
-             ("waypoint_tolerance", "float"), ("hard_core", "bool")]
+             ("waypoint_tolerance", "float"), ("hard_core", "bool"),
+             # Moduł 9: hałas i atraktory (dane odcinków w polach SHP noise_db, att_stop_n)
+             ("noise_on", "bool"), ("noise_default_db", "float"), ("noise_l0", "float"), ("noise_beta_path", "float"), ("noise_bots_avoid", "bool"),
+             ("noise_recovery_on", "bool"), ("noise_r_lo", "float"), ("noise_r_hi", "float"), ("noise_r_min", "float"),
+             ("att_stop_on", "bool"), ("att_stop_p", "float"), ("att_stop_min_s", "float"), ("att_stop_max_s", "float")]
 
 # parametry, które zapisuje geometria w SHP, i te, których GAML nie ma
 IN_SHP = ("park", "park_seed", "park_width", "park_height", "park_bushes", "planting", "planting_seed", "bush_area_total",
@@ -154,16 +158,24 @@ def _shp(shape_type, parts_list):
     return shp, shx
 
 
-def _dbf(n):
-    """Jedno pole numeryczne id."""
-    head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 + 1, 1 + 10)
-    field = b"id".ljust(11, b"\0") + b"N" + b"\0" * 4 + bytes([10, 0]) + b"\0" * 14
-    rows = b"".join(b" " + str(i).rjust(10).encode() for i in range(n))
-    return head + field + b"\r" + rows + b"\x1a"
+def _dbf(n, env=None):
+    """Pole numeryczne id; przy env = [(noise_db, att_stop_n)] także pola Modułu 9."""
+    if env is None:
+        head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 + 1, 1 + 10)
+        field = b"id".ljust(11, b"\0") + b"N" + b"\0" * 4 + bytes([10, 0]) + b"\0" * 14
+        rows = b"".join(b" " + str(i).rjust(10).encode() for i in range(n))
+        return head + field + b"\r" + rows + b"\x1a"
+    fields = [(b"id", 10, 0), (b"noise_db", 8, 1), (b"att_stop_n", 6, 0)]
+    head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 * len(fields) + 1, 1 + sum(w for _f, w, _d in fields))
+    desc = b"".join(f.ljust(11, b"\0") + b"N" + b"\0" * 4 + bytes([w, d]) + b"\0" * 14 for f, w, d in fields)
+    rows = b"".join(b" " + str(i).rjust(10).encode() + ("%.1f" % L).rjust(8).encode() + str(int(k)).rjust(6).encode()
+                    for i, (L, k) in enumerate(env))
+    return head + desc + b"\r" + rows + b"\x1a"
 
 
-def shp_files(base, roads, polys):
-    """roads: [[(x, y), ...]], polys: [[pierścień, ...]] w metrach -> {nazwa pliku: bajty} dla obu warstw."""
+def shp_files(base, roads, polys, env=None):
+    """roads: [[(x, y), ...]], polys: [[pierścień, ...]] w metrach -> {nazwa pliku: bajty} dla obu warstw.
+    env: [(noise_db, att_stop_n)] na odcinek (Moduł 9) albo None."""
     sh = lambda q: (q[0] + OFFSET[0], q[1] + OFFSET[1])
     out = {}
     for suf, typ, items in (("_sciezki", 3, [[[sh(q) for q in r]] for r in roads]),
@@ -171,7 +183,7 @@ def shp_files(base, roads, polys):
         shp, shx = _shp(typ, items)
         out[base + suf + ".shp"] = shp
         out[base + suf + ".shx"] = shx
-        out[base + suf + ".dbf"] = _dbf(len(items))
+        out[base + suf + ".dbf"] = _dbf(len(items), env if suf == "_sciezki" else None)
         out[base + suf + ".prj"] = PRJ.encode()
     return out
 
@@ -277,7 +289,10 @@ def build(model, p, gaml_src):
     roads = [list(e.pts) for e in edges]
     polys = [list(r) for r in model.obstacles.polygons]
     gaml, report = gaml_copy(gaml_src, p, "@ROADS@", "@OBST@")
-    shp = shp_files("park", roads, polys)
+    env = None
+    if getattr(model, "edge_L", None) is not None:   # Moduł 9: hałas i atraktory odcinków do pól SHP
+        env = [(model.edge_L[e.id], model.edge_stop[e.id]) for e in edges]
+    shp = shp_files("park", roads, polys, env)
     h = hashlib.sha256(gaml.encode() + b"".join(shp[k] for k in sorted(shp))).hexdigest()[:8]
     base = "park_" + h
     res = "results/summary_%s.csv" % h

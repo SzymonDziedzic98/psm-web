@@ -122,6 +122,17 @@ DEFAULTS = {
     "bot_child_share": 0.4,        # udział grup 2+ z dzieckiem (1 dziecko w parze, 1–2 w grupie 3+) [założenie]
     "bot_child_speed_factor": 0.8,  # mnożnik prędkości dziecka (6 lat 1,13 m/s, Rygelová 2023)
     "child_zone_factor": 1.0,      # strefy Halla wobec dziecka × czynnik (przed phantomem); 0,5 = wrażliwość (Fry, Willis 1971)
+    # Płeć (gałąź feature/plec; domyślnie wyłączona = wynik jak dotąd). Decyzje P-a..P-g = a (2.12.2026);
+    # źródła: doktorat/profile_agentow/plec_propozycja_2026-12-02.md
+    "sex_on": False,
+    "bot_female_share": 0.5,       # udział kobiet wśród dorosłych botów pieszych [założenie]
+    "male_zone_factor": 1.2,       # odległość do bota-mężczyzny / czynnik (od mężczyzny dystans ×1,18–1,26: Ruggiero 2021, Iachini 2014)
+    "phantom_sex": "F",            # płeć phantoma: F / M
+    "phantom_female_zone_factor": 1.03,  # phantom-kobieta: strefy × czynnik (Sorokowska 2017; czułość 1,6: Iachini 2014)
+    "phantom_female_cortisol_gain": 1.0,  # phantom-kobieta: cortisol_gain × (czułość 1,2; kierunek z Grillon 2008)
+    "dark_female_factor": 1.0,     # phantom-kobieta, bot w ciemności (poza lampą): strefy × (czułość 1,3) [założenie]
+    "speed_factor_female": 0.95,   # prędkość kobiet × (Bohannon, Andrews 2011), phantom i boty walk
+    "speed_factor_female_older": 0.90,  # boty older-kobiety ×
     # Z4/Z4b: stożek widzenia phantoma i strefy "za plecami"
     "fov_deg": 360.0,              # kąt stożka widzenia; 360 = jak dotąd (okręgi)
     "rear_factor": 1.0,            # mnożnik promieni stref poza stożkiem (Yu i in. 2020: tył ≈ 0,6 przodu)
@@ -161,7 +172,255 @@ DEFAULTS = {
     # Z6: sezon
     "season": "summer",            # "winter": krzewy liściaste nie zasłaniają
     "bush_evergreen_share": 1.0,   # zimą: udział zasłaniających przeszkód bez właściwości leaf_cycle
+    # Moduł 5c, decyzja W-k a (S, 4.12.2026): PSM nie ma rotacji odwiedzających; liczba botów w scenariuszu =
+    # pula × oczekiwany udział w parku z tego samego wzoru co SIPD (5b/5c) dla danej godziny, miesiąca, dnia i pogody:
+    # s_g = min(1, share × S(m) × H_g(h) × G_g(dzień, h) × W_g(Ta) × W_stay,g(Ta) × D_g(h)), g = zwykli / starsi.
+    # "fixed" = bot_nb jak dotąd. Źródła wartości: jak w SIPD (doktorat/profile_agentow/szurlej_decyzja_o_wyjsciu_2026-12-02.md).
+    "bot_count_mode": "fixed",     # "fixed" | "visit" | "population"
+    # "population" (uwaga S 4.12: pula = mieszkańcy w izochronie 15 min, część przejmują inne parki): obecni o godzinie h
+    # = Σ_g mieszkańcy_g × visit_catchment_share × p_dnia,g × S(m)/średnia S × F_g(h) / Σ_okna 6–22 F_g × pobyt [h],
+    # F = H × G × D (D z normalizacją), pobyt skracany upałem (W_stay); boty 1:1 (stres zależy od rzeczywistej gęstości)
+    "visit_population": 0,         # mieszkańcy < 65 lat w izochronie sieciowej 1200 m (0 = z visit_park)
+    "visit_population_older": 0,   # mieszkańcy 65+ w izochronie 900 m (spis 2021; 0 = z visit_park)
+    "visit_catchment_share": -1.0,  # udział mieszkańców chodzących do TEGO parku (model Huffa); −1 = wg visit_park
+                                    # (osobno < 65 i 65+, VISIT_CATCHMENT_PARK), a bez parku 1 (bez konkurencji)
+    "visit_rate_day_regular": 0.135,  # GUS BCL 2023: na spacerze danego dnia 20–59 lat (12–14%)
+    "visit_rate_day_older": 0.254,    # 65+
+    "visit_stay_min": 25.0,        # średni pobyt w parku (min); SIPD bank_mean_stay 1000 × 1,5 s; GUS: cały spacer ok. 83 min
+    "visit_pool": 400,             # pula potencjalnych odwiedzających (osoby) [założenie]
+    "visit_present_share": 0.25,   # udział puli w parku przy wszystkich mnożnikach = 1 (SIPD bank_present_share)
+    "visit_hour": 10.0,            # godzina scenariusza (czas lokalny)
+    "visit_month": 7,
+    "visit_weekday": 2,            # 0 = poniedziałek; 5, 6 = dzień wolny
+    "visit_older_pool_share": 0.2,  # udział starszych w puli (gdy visit_park pusty)
+    "visit_park": "",              # W-r: udział starszych wg parku (staszica / poludniowy / grabiszynski / szczytnicki / zachodni)
+    "visit_month_factors": [0.4, 0.45, 0.7, 0.95, 1.05, 1.0, 1.0, 1.0, 0.9, 0.75, 0.5, 0.4],
+    "visit_hour_factors": [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 0.9,
+                           0.7, 0.7, 0.8, 0.9, 1.0, 1.0, 0.9, 0.7, 0.5, 0.3, 0.1, 0.0],
+    "visit_hour_factors_older": [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.3, 0.6, 0.9, 1.0, 1.0, 0.9,
+                                 0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0],
+    "visit_avail_on": True,        # W-f: dorośli w dni robocze 8–16 h × 0,3 [założenie]
+    "visit_avail_adult_workday": [1.0] * 8 + [0.3] * 8 + [1.0] * 8,
+    # pogoda (gdy podane obie temperatury): f(Ta) / f(Ta dnia typowego), f = (1 − cold·max(0, 20 − Ta)) ×
+    # (1 − heat·max(0, Ta − 25)); cold 0,016/°C (Klimek i in. 2022), heat 0,03 / starsi 0,06 [założenie]
+    "visit_t_air": None,
+    "visit_t_typ": None,
+    "visit_cold_slope": 0.016,
+    "visit_heat_t": 25.0,
+    "visit_heat_slope": 0.03,
+    "visit_heat_slope_older": 0.06,
+    "visit_stay_heat_on": True,    # W-i (S): upał skraca cały pobyt, więc i obecność (W_stay, dolna granica 0,3)
+    "visit_stay_heat_slope": 0.03,
+    "visit_stay_heat_slope_older": 0.06,
+    "visit_dark_on": False,        # W-m, W-n: ciemność d = 0,62 w zmierzchu, normalizacja w obrębie dnia 6–22
+    "visit_dark_d": 0.62,
+    # Moduł 9 (decyzje H, P, R wg rekomendacji, S 4.12.2026; jak SIPD feature/srodowisko): hałas, powietrze, atraktory.
+    # Dane: właściwości linii ścieżek noise_db (LDWN mapy 2022, suma źródeł) i att_stop_n (atraktory ≤ 10 m od odcinka)
+    # z SIPD web/env_prep.py.
+    "noise_on": False,
+    "noise_default_db": 50.0,      # odcinek bez wartości (poniżej progu mapy 55 dB)
+    "noise_l0": 55.0,              # N1: próg „cichego obszaru” (dB)
+    "noise_beta_path": 0.05,       # N1: waga odcinka (trasa phantoma i botów) × exp(β·max(0, L − L0)), jak logit SIPD
+    "noise_bots_avoid": True,      # N1 dla botów (S 6.12: domyślnie tak; false = tylko phantom, wrażliwość)
+    "noise_recovery_on": True,     # N2: zanik adrenaliny i kortyzolu × r(L) (Alvarsson i in. 2010)
+    "noise_r_lo": 50.0,            # r = 1 do noise_r_lo dB, liniowo do noise_r_min przy noise_r_hi dB, dalej stałe
+    "noise_r_hi": 80.0,
+    "noise_r_min": 0.63,
+    "att_stop_on": False,          # R3 (R-d a, tylko wrażliwość): krótki postój botów i phantoma przy atraktorze
+    "att_stop_p": 0.1,             # p postoju na atraktor przy wejściu na odcinek: 1 − (1 − p)^n
+    "att_stop_min_s": 30.0,
+    "att_stop_max_s": 60.0,
+    "visit_air_on": False,         # A1 (P-a c, tylko wrażliwość): liczba botów (visit / population) × mnożnik powietrza
+    "visit_air_file": "",          # air_hourly.csv (month, hour, air_mult) z SIPD env_prep.py (GIOŚ, P-b a)
+    "visit_air_mode": "table",     # "table" = typowy dzień miesiąca; "class" = cały dzień w klasie visit_air_class
+    "visit_air_class": 4,          # PIJP 0 bardzo dobry … 5 bardzo zły
+    "visit_air_mullan": [1.0, 1.0, 0.94, 0.90, 0.78, 0.62],   # mnożnik wg klasy (Mullan; przypisanie S)
+    # R5 (S 7.12.2026; Picascia i Mitchell 2022): tolerancja składu odwiedzających, równowaga długookresowa reguły SIPD.
+    # W SIPD osoba wrażliwa po wizycie z udziałem „innych” > t_i obniża skłonność ×(1 − a) aż do m_min, a po wizycie
+    # w tolerancji wraca do 1. Po wielu dniach osoby z t_i < s mają m = m_min, pozostałe m = 1, więc liczba obecnych
+    # z grupy g × M_g = 1 − Φ((s_g − mu) / sd)·(1 − m_min), gdzie s_g = udział innych grup wśród obecnych; punkt stały
+    # liczony iteracyjnie (s zależy od M). Tylko tryby visit / population; grupy: regular (< 65) i older (65+).
+    "visit_social_on": False,
+    "visit_social_groups": ["older"],
+    "visit_social_tol_mu": 0.5,
+    "visit_social_tol_sd": 0.05,
+    "visit_social_m_min": 0.05,
 }
+# Moduł 5c (W-r): udział starszych wśród spacerowiczów wg parku (spis 2021 + GUS BCL 2023;
+# skrypt doktorat/profile_agentow/wejscia_5c_wdrozenie/tabele_wejsciowe_5c.py), te same liczby co w SIPD
+VISIT_POP_PARK = {"staszica": (27415, 3716), "poludniowy": (23056, 4483), "grabiszynski": (14836, 2899),
+                  "szczytnicki": (22063, 4827), "zachodni": (24459, 6813)}   # (< 65 w 1200 m, 65+ w 900 m), tamże
+# W-t a (S, 4.12.2026): udział spacerowiczów z izochrony, którzy wybierają TEN park (model Huffa, 164 parki publiczne
+# ≥ 0,5 ha, α 1, β 2, d ≥ 100 m; doktorat/profile_agentow/pula_odwiedzajacych/huff_udzialy.py): (< 65 w 1200 m, 65+ w 900 m)
+VISIT_CATCHMENT_PARK = {"staszica": (0.326, 0.507), "poludniowy": (0.488, 0.706), "grabiszynski": (0.660, 0.740),
+                        "szczytnicki": (0.730, 0.801), "zachodni": (0.657, 0.705)}
+VISIT_OLDER_SHARE_PARK = {"staszica": 0.290, "poludniowy": 0.362, "grabiszynski": 0.365, "szczytnicki": 0.378,
+                          "zachodni": 0.413}
+# Wrocław, 15. dzień miesiąca, czas lokalny (NOAA): świt cywilny, wschód, zachód, zmierzch cywilny
+VISIT_SUN_15 = [(7.188, 7.825, 16.192, 16.829), (6.54, 7.112, 17.092, 17.665), (5.589, 6.138, 17.912, 18.461),
+                (5.397, 5.98, 19.757, 20.34), (4.366, 5.044, 20.554, 21.232), (3.823, 4.6, 21.13, 21.907),
+                (4.148, 4.884, 21.038, 21.774), (4.999, 5.621, 20.271, 20.892), (5.865, 6.421, 19.153, 19.71),
+                (6.666, 7.222, 18.028, 18.583), (6.517, 7.125, 16.1, 16.707), (7.151, 7.812, 15.753, 16.414)]
+
+
+def _visit_dark(t, d, month):
+    dw, sr, ss, dk = VISIT_SUN_15[(int(month) - 1) % 12]
+    if sr <= t <= ss:
+        return 1.0
+    if ss < t < dk:
+        return 1.0 - (1.0 - d) * (t - ss) / (dk - ss)
+    if dw < t < sr:
+        return d + (1.0 - d) * (t - dw) / (sr - dw)
+    return d
+
+
+def _phi(x):
+    """Dystrybuanta N(0, 1) przez erf Abramowitza i Steguna 7.1.26 (błąd < 1,5e-7; ten sam wzór w GAML)."""
+    z = abs(x) / math.sqrt(2.0)
+    t = 1.0 / (1.0 + 0.3275911 * z)
+    erf = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t \
+        * math.exp(-z * z)
+    return 0.5 * (1.0 + (erf if x >= 0 else -erf))
+
+
+def _visit_social(p, e_reg, e_old):
+    """R5: mnożniki (M_regular, M_older) obecnych w równowadze reguły tolerancji (1, 1 przy wyłączonym)."""
+    if not p["visit_social_on"]:
+        return 1.0, 1.0
+    groups = list(p["visit_social_groups"])
+    if not groups or any(g not in ("regular", "older") for g in groups):
+        raise ValueError("visit_social_groups: regular / older")
+    mu, sd, mmin = float(p["visit_social_tol_mu"]), float(p["visit_social_tol_sd"]), float(p["visit_social_m_min"])
+    if sd < 0 or not 0.0 < mmin <= 1.0:
+        raise ValueError("R5: visit_social_tol_sd >= 0, visit_social_m_min w (0, 1]")
+
+    def over(sh):                                # udział osób z t_i < sh
+        if sd == 0:
+            return 1.0 if sh > mu else 0.0
+        return _phi((sh - mu) / sd)
+    mr = mo = 1.0
+    for _ in range(500):
+        tot = e_reg * mr + e_old * mo
+        if tot <= 0:
+            break
+        nr = 1.0 - over(e_old * mo / tot) * (1.0 - mmin) if "regular" in groups else 1.0
+        no = 1.0 - over(e_reg * mr / tot) * (1.0 - mmin) if "older" in groups else 1.0
+        if abs(nr - mr) < 1e-12 and abs(no - mo) < 1e-12:
+            break
+        mr, mo = nr, no
+    return mr, mo
+
+
+def _visit_air(p, month, h):
+    """Moduł 9, A1: mnożnik liczby botów od jakości powietrza (tylko wrażliwość; 1 przy visit_air_on = false)."""
+    if not p["visit_air_on"]:
+        return 1.0
+    if p["visit_air_mode"] == "class":
+        k = int(p["visit_air_class"])
+        if not 0 <= k < len(p["visit_air_mullan"]):
+            raise ValueError("visit_air_class: 0–%d" % (len(p["visit_air_mullan"]) - 1))
+        return float(p["visit_air_mullan"][k])
+    if p["visit_air_mode"] != "table":
+        raise ValueError("visit_air_mode: table / class, nie %s" % p["visit_air_mode"])
+    if not p["visit_air_file"]:
+        raise ValueError("visit_air_mode = table wymaga visit_air_file (air_hourly.csv)")
+    with open(p["visit_air_file"], encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if int(r["month"]) == int(month) and int(r["hour"]) == int(h):
+                return float(r["air_mult"])
+    raise ValueError("%s: brak miesiąca %s, godziny %s" % (p["visit_air_file"], month, h))
+
+
+def visit_counts(p):
+    """W-k: liczba botów (zwykli + starsi) z puli i oczekiwanego udziału w parku o godzinie visit_hour.
+    Zwraca słownik: n, n_regular, n_older, share_regular, share_older, older_pool_share."""
+    if p["bot_count_mode"] not in ("fixed", "visit", "population"):
+        raise ValueError("bot_count_mode: fixed / visit / population, nie %s" % p["bot_count_mode"])
+    for k in ("visit_rate_day_regular", "visit_rate_day_older"):
+        if not 0.0 <= float(p[k]) <= 1.0:
+            raise ValueError("%s w [0, 1]" % k)
+    if not (float(p["visit_catchment_share"]) == -1.0 or 0.0 <= float(p["visit_catchment_share"]) <= 1.0):
+        raise ValueError("visit_catchment_share: −1 albo [0, 1]")
+    if float(p["visit_stay_min"]) <= 0 or int(p["visit_population"]) < 0 or int(p["visit_population_older"]) < 0:
+        raise ValueError("visit_stay_min > 0, visit_population(_older) >= 0")
+    for k, n in (("visit_month_factors", 12), ("visit_hour_factors", 24), ("visit_hour_factors_older", 24),
+                 ("visit_avail_adult_workday", 24)):
+        if len(p[k]) != n or any(x < 0 for x in p[k]):
+            raise ValueError("%s: %d nieujemnych wartości" % (k, n))
+    if not (0.0 < float(p["visit_present_share"]) <= 1.0) or int(p["visit_pool"]) < 0:
+        raise ValueError("visit_present_share w (0, 1], visit_pool >= 0")
+    if not (0.0 < float(p["visit_dark_d"]) <= 1.0):
+        raise ValueError("visit_dark_d w (0, 1]")
+    park = str(p["visit_park"] or "").lower()
+    if park and park not in VISIT_OLDER_SHARE_PARK:
+        raise ValueError("visit_park: %s, nie %s" % (" / ".join(VISIT_OLDER_SHARE_PARK), park))
+    old_sh = VISIT_OLDER_SHARE_PARK[park] if park else float(p["visit_older_pool_share"])
+    if not 0.0 <= old_sh <= 1.0:
+        raise ValueError("visit_older_pool_share w [0, 1]")
+    t = float(p["visit_hour"]) % 24.0
+    h = int(t)
+    month = int(p["visit_month"])
+    workday = int(p["visit_weekday"]) % 7 < 5
+    ta, tt = p["visit_t_air"], p["visit_t_typ"]
+    ta, tt = (None if ta in (None, "") else ta), (None if tt in (None, "") else tt)
+
+    def avail(older, hh):
+        return p["visit_avail_adult_workday"][hh] if (p["visit_avail_on"] and workday and not older) else 1.0
+
+    air = _visit_air(p, month, h)
+
+    def share(older, population=False):
+        hours = p["visit_hour_factors_older"] if older else p["visit_hour_factors"]
+        mf = p["visit_month_factors"]
+        f = mf[(month - 1) % 12] * hours[h] * avail(older, h)
+        if population:                           # wejścia dnia rozłożone na godziny okna 6–22, sezon względem średniej
+            f = mf[(month - 1) % 12] / (sum(mf) / 12.0) * hours[h] * avail(older, h)
+            den = sum(hours[int(6.0 + (j + 0.5) / 4.0)] * avail(older, int(6.0 + (j + 0.5) / 4.0)) for j in range(64)) / 4.0
+            f = f / den if den > 0 else 0.0
+        if ta is not None and tt is not None:
+            heat = float(p["visit_heat_slope_older"] if older else p["visit_heat_slope"])
+            w = lambda x: (max(0.05, 1.0 - float(p["visit_cold_slope"]) * max(0.0, 20.0 - x))
+                           * max(0.05, 1.0 - heat * max(0.0, x - float(p["visit_heat_t"]))))
+            f *= w(float(ta)) / w(float(tt))
+            if p["visit_stay_heat_on"]:
+                ks = float(p["visit_stay_heat_slope_older"] if older else p["visit_stay_heat_slope"])
+                ws = lambda x: max(0.3, 1.0 - ks * max(0.0, x - float(p["visit_heat_t"])))
+                f *= ws(float(ta)) / ws(float(tt))
+        if p["visit_dark_on"]:                   # D(t) × normalizacja w obrębie okna 6–22 (kwadranse)
+            d = float(p["visit_dark_d"])
+            qs = [6.0 + (j + 0.5) / 4.0 for j in range(64)]
+            a = sum(hours[int(x)] * avail(older, int(x)) for x in qs)
+            b = sum(hours[int(x)] * avail(older, int(x)) * _visit_dark(x, d, month) for x in qs)
+            f *= _visit_dark(t, d, month) * (a / b if b > 0 else 1.0)
+        f *= air                                 # Moduł 9, A1: powietrze (1 przy visit_air_on = false)
+        if population:                           # obecni = wejścia na godzinę × pobyt (h)
+            return f * float(p["visit_stay_min"]) / 60.0
+        return min(1.0, float(p["visit_present_share"]) * f)
+
+    if p["bot_count_mode"] == "population":
+        pop, pop_old = int(p["visit_population"]), int(p["visit_population_older"])
+        if park and pop == 0 and pop_old == 0:
+            pop, pop_old = VISIT_POP_PARK[park]
+        c = c_old = float(p["visit_catchment_share"])
+        if c < 0:                                # W-t a: udział Huffa wg parku (osobno < 65 i 65+)
+            c, c_old = VISIT_CATCHMENT_PARK[park] if park else (1.0, 1.0)
+        e_reg = pop * c * float(p["visit_rate_day_regular"]) * share(False, True)
+        e_old = pop_old * c_old * float(p["visit_rate_day_older"]) * share(True, True)
+        if p["visit_social_on"]:                 # R5: równowaga tolerancji składu
+            mr, mo = _visit_social(p, e_reg, e_old)
+            e_reg, e_old = e_reg * mr, e_old * mo
+        n_reg, n_old = int(math.floor(e_reg + 0.5)), int(math.floor(e_old + 0.5))
+        return {"n": n_reg + n_old, "n_regular": n_reg, "n_older": n_old, "share_regular": e_reg / max(1, pop),
+                "share_older": e_old / max(1, pop_old), "older_pool_share": pop_old / max(1, pop + pop_old)}
+    pool = int(p["visit_pool"])
+    s_reg, s_old = share(False), share(True)
+    if p["visit_social_on"]:                     # R5: równowaga tolerancji składu
+        mr, mo = _visit_social(p, pool * (1.0 - old_sh) * s_reg, pool * old_sh * s_old)
+        s_reg, s_old = s_reg * mr, s_old * mo
+    n_old = int(math.floor(pool * old_sh * s_old + 0.5))         # zaokrąglenie połówek w górę (jak round w GAML)
+    n_reg = int(math.floor(pool * (1.0 - old_sh) * s_reg + 0.5))
+    return {"n": n_reg + n_old, "n_regular": n_reg, "n_older": n_old, "share_regular": s_reg,
+            "share_older": s_old, "older_pool_share": old_sh}
 
 CHOICES = {
     "bot_graph": ["weighted", "plain"],
@@ -170,6 +429,8 @@ CHOICES = {
     "bush_form": ["clumps", "band"],
     "bush_setback_scope": ["own", "all"],
     "season": ["summer", "winter"],
+    "bot_count_mode": ["fixed", "visit", "population"],
+    "visit_air_mode": ["table", "class"],
 }
 
 HALL_BASE = {"intimate": 0.45, "personal": 1.2, "social": 3.6, "public": 10.0}
@@ -240,6 +501,17 @@ GUI_PARAMETERS = [
         ("bot_child_speed_factor", "Mnożnik prędkości dziecka"),
         ("child_zone_factor", "Strefy wobec dziecka × czynnik"),
     ]),
+    ("Płeć", [
+        ("sex_on", "Płeć botów i phantoma"),
+        ("bot_female_share", "Udział kobiet wśród botów"),
+        ("male_zone_factor", "Strefy wobec mężczyzny × czynnik"),
+        ("phantom_sex", "Płeć phantoma (F / M)"),
+        ("phantom_female_zone_factor", "Phantom-kobieta: strefy × czynnik"),
+        ("phantom_female_cortisol_gain", "Phantom-kobieta: kortyzol × czynnik"),
+        ("dark_female_factor", "Phantom-kobieta: strefy w ciemności × czynnik"),
+        ("speed_factor_female", "Mnożnik prędkości – kobiety"),
+        ("speed_factor_female_older", "Mnożnik prędkości – starsze kobiety"),
+    ]),
     ("Percepcja phantoma", [
         ("fov_deg", "Kąt stożka widzenia (°; 360 = okręgi)"),
         ("rear_factor", "Mnożnik stref za plecami"),
@@ -264,6 +536,43 @@ GUI_PARAMETERS = [
         ("proba_detour", "Szansa objazdu"),
         ("waypoint_tolerance", "Tolerancja punktu trasy (m)"),
         ("hard_core", "Brak przenikania (twardy rdzeń)"),
+    ]),
+    ("Liczba botów z wzoru odwiedzin (5c, W-k)", [
+        ("bot_count_mode", "Liczba botów: fixed / visit"),
+        ("visit_pool", "Pula odwiedzających (visit)"),
+        ("visit_population", "Mieszkańcy < 65 w 1200 m (population)"),
+        ("visit_population_older", "Mieszkańcy 65+ w 900 m (population)"),
+        ("visit_catchment_share", "Udział mieszkańców chodzących do tego parku (−1 = Huff wg parku)"),
+        ("visit_rate_day_regular", "Spacer na dzień – < 65"),
+        ("visit_rate_day_older", "Spacer na dzień – 65+"),
+        ("visit_stay_min", "Średni pobyt w parku (min)"),
+        ("visit_present_share", "Udział puli w parku (mnożniki = 1)"),
+        ("visit_hour", "Godzina scenariusza"),
+        ("visit_month", "Miesiąc"),
+        ("visit_weekday", "Dzień tygodnia (0 = pon.)"),
+        ("visit_park", "Park (udział starszych)"),
+        ("visit_older_pool_share", "Udział starszych w puli (bez parku)"),
+        ("visit_t_air", "Ta scenariusza (°C, puste = bez pogody)"),
+        ("visit_t_typ", "Ta dnia typowego (°C)"),
+        ("visit_avail_on", "Dostępność w dni robocze"),
+        ("visit_stay_heat_on", "Upał skraca pobyt"),
+        ("visit_dark_on", "Ciemność"),
+        ("visit_social_on", "R5: tolerancja składu odwiedzających"),
+        ("visit_social_tol_mu", "R5: średnia tolerancja t"),
+        ("visit_air_on", "Powietrze (wrażliwość)"),
+        ("visit_air_file", "Plik powietrza (air_hourly.csv)"),
+        ("visit_air_mode", "Powietrze: table / class"),
+        ("visit_air_class", "Klasa PIJP dnia (class)"),
+    ]),
+    ("Hałas i atraktory (Moduł 9)", [
+        ("noise_on", "Hałas (mapa akustyczna 2022)"),
+        ("noise_l0", "Próg hałasu L0 (dB)"),
+        ("noise_beta_path", "β hałasu – trasa"),
+        ("noise_bots_avoid", "Boty też omijają hałas"),
+        ("noise_recovery_on", "Hałas spowalnia zanik stresu r(L)"),
+        ("noise_r_min", "r przy 80 dB"),
+        ("att_stop_on", "Krótki postój przy atraktorze"),
+        ("att_stop_p", "p postoju na atraktor"),
     ]),
     ("Ciemność i sezon", [
         ("dark_on", "Ciemność (widać tylko w kręgu lamp)"),
@@ -293,7 +602,16 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "bot_older_share", "bot_older_speed_factor", "bot_run_share", "bot_run_speed_kmh", "bot_run_speed_sd",
                 "bot_bike_share", "bot_bike_speed_kmh", "bot_bike_speed_sd", "bike_paths_only",
                 "bot_group_on", "bot_group_shares", "bot_group_speed_penalty", "bot_child_share", "bot_child_speed_factor",
-                "fov_deg", "rear_factor", "rear_zones", "scan_amp_deg", "dark_on", "path_space", "path_width_m", "lamp_radius", "season", "bush_evergreen_share"}
+                "sex_on", "bot_female_share", "male_zone_factor", "phantom_sex", "phantom_female_zone_factor",
+                "speed_factor_female", "speed_factor_female_older",
+                "fov_deg", "rear_factor", "rear_zones", "scan_amp_deg", "dark_on", "path_space", "path_width_m", "lamp_radius", "season", "bush_evergreen_share",
+                "bot_count_mode", "visit_pool", "visit_present_share", "visit_hour", "visit_month", "visit_weekday",
+                "visit_older_pool_share", "visit_park", "visit_t_air", "visit_t_typ", "visit_avail_on",
+                "visit_stay_heat_on", "visit_dark_on", "visit_population", "visit_population_older",
+                "visit_catchment_share", "visit_rate_day_regular", "visit_rate_day_older", "visit_stay_min",
+                "visit_social_on", "visit_social_tol_mu", "visit_social_tol_sd", "visit_social_m_min",
+                "visit_air_on", "visit_air_file", "visit_air_mode", "visit_air_class", "noise_on", "noise_default_db",
+                "noise_l0", "noise_beta_path", "noise_bots_avoid", "att_stop_on", "att_stop_p", "att_stop_min_s", "att_stop_max_s"}
 
 
 def resolved_params(params=None):
@@ -494,6 +812,13 @@ def split_layers(features, props=None, extras=None):
             if extras is not None and (str(pr.get("bicycle", "")).lower() in ("yes", "designated")
                                        or pr.get("highway") == "cycleway"):
                 extras.setdefault("bike_lines", []).extend(parts)
+            if extras is not None and (pr.get("noise_db") not in (None, "") or pr.get("att_stop_n") not in (None, "")):
+                try:                             # Moduł 9: hałas i atraktory odcinka
+                    L = float(pr["noise_db"]) if pr.get("noise_db") not in (None, "") else None
+                    n = int(float(pr["att_stop_n"])) if pr.get("att_stop_n") not in (None, "") else 0
+                    extras.setdefault("env_lines", []).append((parts, L, n))
+                except ValueError:
+                    pass
             if extras is not None and pr.get("width") not in (None, ""):
                 try:
                     w = float(str(pr["width"]).replace(",", ".").replace("m", "").strip())
@@ -1642,8 +1967,11 @@ class Network:
 
     def reweight(self, aversion_strength):
         # waga = długość * (1 + aversion_strength * fear_memory)
+        nw = getattr(self, "noise_w", None)     # Moduł 9, N1: mnożnik hałasu odcinka (None = wyłączony)
         for e in self.edges:
             e.weight = e.length * (1.0 + aversion_strength * e.fear_memory)
+            if nw is not None:
+                e.weight *= nw[e.id]
         self.weights = [e.weight for e in self.edges]
 
     def random_location(self, rng):
@@ -1774,7 +2102,7 @@ class Obstacles:
 
 class Mover:
     __slots__ = ("edge", "s", "loc", "heading", "speed", "target", "target_loc", "route", "route_ver", "kind", "odo",
-                 "vel", "wps", "wpi", "road", "lead", "followers", "zf")
+                 "vel", "wps", "wpi", "road", "lead", "followers", "zf", "sex", "stop_left", "stop_edge")
 
     def __init__(self, net, rng, speed):
         self.edge, self.s = net.random_location(rng)
@@ -1792,7 +2120,10 @@ class Mover:
         self.road = None            # Z14: krawędź bieżącego punktu trasy (rejestracja jak agents_on w GAMA)
         self.lead = None            # grupy: lider, z którym bot idzie (None = sam albo lider)
         self.followers = []         # grupy: członkowie i dzieci lidera
-        self.zf = 1.0               # mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor)
+        self.zf = 1.0               # mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor; płeć: male_zone_factor)
+        self.sex = None             # płeć: "F" / "M" (None = wyłączona albo dziecko)
+        self.stop_left = 0          # Moduł 9, R3: cykle postoju przy atraktorze
+        self.stop_edge = None       # R3: odcinek z poprzedniego cyklu (wejście na nowy = losowanie postoju)
 
     def follow(self, lead):
         """Grupy: członek w miejscu lidera (bez szyku: 0,5–0,8 m << strefy Halla × 4)."""
@@ -1866,7 +2197,7 @@ class Mover:
 class Phantom(Mover):
     __slots__ = ("vigilance", "adrenaline", "cortisol", "total_adrenaline", "total_cortisol",
                  "total_vigilance", "where_are_they", "where_were_they", "fear_events", "fear", "weights",
-                 "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps")
+                 "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps", "zself", "cgain", "dark_f")
 
     def __init__(self, net, rng, speed, level):
         Mover.__init__(self, net, rng, speed)
@@ -1887,6 +2218,9 @@ class Phantom(Mover):
         self.mem_level = None   # Z4d: ostatnia widziana strefa każdego bota
         self.mem_cycle = None   # Z4d: cykl, w którym bot był ostatnio widziany
         self.jumps = [0, 0, 0, 0, 0]   # liczba skoków strefy o 1, 2, 3, 4 (indeks = wielkość skoku)
+        self.zself = 1.0        # płeć: mnożnik stref phantoma (kobieta: phantom_female_zone_factor)
+        self.cgain = 1.0        # płeć: mnożnik cortisol_gain
+        self.dark_f = 1.0       # płeć: mnożnik stref wobec bota w ciemności
 
     def route_weights(self, model):
         # phantom: wspólny graf albo własne wagi z własnej pamięci strachu (fear_scope = "individual")
@@ -1907,8 +2241,10 @@ class Phantom(Mover):
             return 0
         if not model.obstacles.visible(self.loc, q, model._ignore):
             return 0
-        if zf != 1.0:               # grupy: strefy wobec dziecka × child_zone_factor (tylko przed phantomem)
+        if zf != 1.0:               # grupy i płeć: strefy × czynnik (dziecko, mężczyzna, phantom-kobieta; tylko z przodu)
             d = d / zf
+        if self.dark_f != 1.0 and model.lamps is not None and not model.lit(q):
+            d = d / self.dark_f     # płeć: phantom-kobieta wobec bota w ciemności
         if d <= p["intimate"]:
             return 4
         if d <= p["personal"]:
@@ -1980,13 +2316,18 @@ class Phantom(Mover):
         model._ignore = model.obstacles.containing(self.loc)
         if model.cone_half is not None:
             self.update_gaze(model)
-        self.where_are_they = [self.distance_number(model, b.loc, b.zf) for b in model.bots]
+        zs = self.zself
+        self.where_are_they = [self.distance_number(model, b.loc, b.zf * zs) for b in model.bots]
         if float(p["memory_s"]) > 0:
             self.remember(model)
-        self.cortisol = self.cortisol * p["cortisol_cooldown"]
-        self.cortisol = self.cortisol + p["cortisol_gain"] * self.adrenaline / ((self.cortisol + 1.0) * (self.cortisol + 1.0))
+        cc, ac = p["cortisol_cooldown"], p["adrenaline_cooldown"]
+        if model.edge_L is not None and p["noise_on"] and p["noise_recovery_on"]:   # Moduł 9, N2: wolniejszy zanik w hałasie
+            r = model.noise_r(model.edge_L[self.edge.id])
+            cc, ac = 1.0 - (1.0 - cc) * r, 1.0 - (1.0 - ac) * r
+        self.cortisol = self.cortisol * cc
+        self.cortisol = self.cortisol + p["cortisol_gain"] * self.cgain * self.adrenaline / ((self.cortisol + 1.0) * (self.cortisol + 1.0))
         self.vigilance = self.required_vigilance()
-        self.adrenaline = self.adrenaline * p["adrenaline_cooldown"]
+        self.adrenaline = self.adrenaline * ac
         self.adrenaline = self.adrenaline + self.vigilance
         self.where_were_they = self.where_are_they
         feared = self.adrenaline > p["adrenaline_threshold"]
@@ -2295,6 +2636,9 @@ def _sfm_walk(model, a):
 class Model:
     def __init__(self, params=None, seed=None, roads=None, obstacles=None, boundary=None, extras=None):
         self.p = resolved_params(params)
+        self.visit_info = None
+        if self.p["bot_count_mode"] != "fixed":
+            self._visit_bot_count()
         if extras is None:
             extras = getattr(roads, "extras", None) or {}
         self.seed = seed if seed is not None else random.randrange(1 << 30)
@@ -2356,7 +2700,10 @@ class Model:
         self.phantoms = [Phantom(self.net, self.rng, float(p["phantom_speed_kmh"]) * kmh, float(p["initial_level"]))
                          for _ in range(int(p["phantom_nb"]))]
         self._assign_bot_types(extras.get("bike_lines") or [])
+        if p["sex_on"]:
+            self._setup_sex()
         self._setup_space(extras.get("width_lines") or [])
+        self._setup_env(extras.get("env_lines") or [])
         self.group_leads = []
         if p["bot_group_on"]:
             self._setup_bot_groups()
@@ -2365,6 +2712,64 @@ class Model:
             for ph in self.phantoms:
                 ph.scan_phase = srng.uniform(0.0, 2 * math.pi)
         self.rebuild_graph()
+
+    def _setup_env(self, env_lines):
+        """Moduł 9: hałas (noise_db) i liczba atraktorów (att_stop_n) każdego odcinka z najbliższej linii danych
+        (środek odcinka < BIKE_MATCH_M od linii), N1 (mnożnik wagi trasy); R3 ma osobny generator."""
+        p = self.p
+        self.noise_w = None
+        self.edge_L = None
+        self.edge_stop = None
+        self.env_rng = None
+        self.env_stops = 0
+        on_n, on_a = bool(p["noise_on"]), bool(p["att_stop_on"])
+        if not (on_n or on_a):
+            return
+        if float(p["noise_r_hi"]) <= float(p["noise_r_lo"]) or not 0.0 <= float(p["noise_r_min"]) <= 1.0:
+            raise ValueError("Moduł 9: noise_r_hi > noise_r_lo i 0 <= noise_r_min <= 1")
+        if not (0.0 <= float(p["att_stop_min_s"]) <= float(p["att_stop_max_s"]) and 0.0 <= float(p["att_stop_p"]) <= 1.0):
+            raise ValueError("Moduł 9: 0 <= att_stop_min_s <= att_stop_max_s, att_stop_p w [0, 1]")
+        L0 = float(p["noise_default_db"])
+        self.edge_L = [L0] * len(self.net.edges)
+        self.edge_stop = [0] * len(self.net.edges)
+        if env_lines:
+            idxs = [(SegIndex(parts, cell=10.0), L, n) for parts, L, n in env_lines]
+            for e in self.net.edges:
+                mid = e.point_at(e.length / 2)[0]
+                best = min(((ix.nearest(mid, limit=5.0), i) for i, (ix, _L, _n) in enumerate(idxs)), default=(9e9, -1))
+                if best[0] < BIKE_MATCH_M:
+                    _ix, L, n = idxs[best[1]]
+                    if L is not None:
+                        self.edge_L[e.id] = L
+                    self.edge_stop[e.id] = n
+        if on_n and float(p["noise_beta_path"]) > 0:
+            b, l0 = float(p["noise_beta_path"]), float(p["noise_l0"])
+            self.noise_w = [math.exp(b * max(0.0, L - l0)) for L in self.edge_L]
+            self.net.noise_w = self.noise_w
+            if self.bot_weights is not None and p["noise_bots_avoid"]:   # boty (bot_graph = plain): długość × hałas
+                self.bot_weights = [x * k for x, k in zip(self.net.lengths, self.noise_w)]
+        if on_a:
+            self.env_rng = random.Random(self.seed * 7919 + 9)
+
+    def noise_r(self, L):
+        """N2: mnożnik tempa zaniku stresu przy poziomie L (dB): 1 do noise_r_lo, liniowo do noise_r_min."""
+        p = self.p
+        lo, hi = float(p["noise_r_lo"]), float(p["noise_r_hi"])
+        t = min(1.0, max(0.0, (L - lo) / (hi - lo)))
+        return 1.0 - t * (1.0 - float(p["noise_r_min"]))
+
+    def env_stop_check(self, a):
+        """R3: po ruchu, przy wejściu na nowy odcinek, postój z p = 1 − (1 − att_stop_p)^n przez U(min, max) s."""
+        e = a.road if (self.sfm and a.road is not None) else a.edge
+        if e is a.stop_edge:
+            return
+        a.stop_edge = e
+        n = self.edge_stop[e.id] if e is not None else 0
+        p = self.p
+        if n and self.env_rng.random() < 1.0 - (1.0 - float(p["att_stop_p"])) ** n:
+            sec = self.env_rng.uniform(float(p["att_stop_min_s"]), float(p["att_stop_max_s"]))
+            a.stop_left = max(1, int(math.floor(sec / self.step_s + 0.5)))
+            self.env_stops += 1
 
     def _assign_bot_types(self, bike_lines):
         """Z3b, Z12: typy botów losowane osobnym generatorem po utworzeniu wszystkich agentów,
@@ -2401,6 +2806,39 @@ class Model:
                         b.edge, b.s = e, prng.uniform(0.0, e.length)
                         b.loc, b.heading = e.point_at(b.s)
                         b.target, b.target_loc, b.route = (e, b.s), b.loc, None
+
+    def _setup_sex(self):
+        """Płeć: boty piesze (walk, older; biegacze i rowerzyści też dostają płeć, bez zmiany prędkości) z osobnego
+        generatora (seed ^ 0x5E70); bot-mężczyzna: zf = male_zone_factor; phantom wg phantom_sex. Przy wyłączonej
+        płci nic się nie losuje."""
+        p = self.p
+        if not 0.0 <= float(p["bot_female_share"]) <= 1.0:
+            raise ValueError("bot_female_share w [0, 1]")
+        for k in ("male_zone_factor", "phantom_female_zone_factor", "phantom_female_cortisol_gain", "dark_female_factor",
+                  "speed_factor_female", "speed_factor_female_older"):
+            if float(p[k]) <= 0:
+                raise ValueError("%s > 0" % k)
+        if str(p["phantom_sex"]) not in ("F", "M"):
+            raise ValueError("phantom_sex: F albo M")
+        srng = random.Random(self.seed ^ 0x5E70)
+        for b in self.bots:
+            b.sex = "F" if srng.random() < float(p["bot_female_share"]) else "M"
+            if b.sex == "M":
+                b.zf = float(p["male_zone_factor"])
+            elif b.kind == "walk":
+                b.speed *= float(p["speed_factor_female"])
+            elif b.kind == "older":
+                b.speed *= float(p["speed_factor_female_older"])
+        if str(p["phantom_sex"]) == "F":
+            for ph in self.phantoms:
+                ph.sex = "F"
+                ph.speed *= float(p["speed_factor_female"])
+                ph.zself = float(p["phantom_female_zone_factor"])
+                ph.cgain = float(p["phantom_female_cortisol_gain"])
+                ph.dark_f = float(p["dark_female_factor"])
+        else:
+            for ph in self.phantoms:
+                ph.sex = "M"
 
     def _setup_bot_groups(self):
         """Grupy: podział pieszych botów (walk, older) na jednostki wg bot_group_shares; w grupie 2+ z p =
@@ -2453,6 +2891,15 @@ class Model:
             self.group_leads.append(lead)
         if self.sfm:                 # członkowie poza siłą społeczną i twardym rdzeniem (idą w miejscu lidera)
             self.walkers = [a for a in self.walkers if a.lead is None]
+
+    def _visit_bot_count(self):
+        """W-k: bot_nb i bot_older_share z puli i wzoru udziału (przed tworzeniem botów)."""
+        v = visit_counts(self.p)
+        self.visit_info = v
+        self.p["bot_nb"] = v["n"]
+        rest = float(self.p["bot_run_share"]) + float(self.p["bot_bike_share"])
+        if v["n"] > 0:                                    # starsi jako udział wszystkich botów (obok biegaczy i rowerzystów)
+            self.p["bot_older_share"] = min(1.0 - rest, v["n_older"] / v["n"])
 
     def _setup_space(self, width_lines):
         """Z14: połowa szerokości każdego odcinka (właściwość width, gdy środek odcinka leży ≤ 3 m od takiej linii;
@@ -2565,6 +3012,9 @@ class Model:
         if ex.get("width_lines"):
             ex["width_lines"] = [([[(x - x0, y - y0) for x, y in part] for part in parts], w)
                                  for parts, w in ex["width_lines"]]
+        if ex.get("env_lines"):
+            ex["env_lines"] = [([[(x - x0, y - y0) for x, y in part] for part in parts], L, n)
+                               for parts, L, n in ex["env_lines"]]
         return feats[0][1], [f[1] for f in feats[1:-1]], feats[-1][1], ex
 
     # --- reflexy globalne ---
@@ -2576,6 +3026,8 @@ class Model:
                 w = list(self.net.lengths)
                 for eid, f in ph.fear.items():
                     w[eid] = self.net.lengths[eid] * (1.0 + beta * f)
+                if self.noise_w is not None:
+                    w = [x * k for x, k in zip(w, self.noise_w)]
                 ph.weights = w
         self.graph_version += 1
 
@@ -2604,15 +3056,26 @@ class Model:
             self.update_aversion()
         if self.cycle == int(p["end_cycle"]) - 1:
             self.save_results()
+        stops = self.env_rng is not None
         for b in self.bots:
             if b.lead is not None:            # grupy: członek idzie z liderem
                 continue
+            if stops and b.stop_left > 0:     # Moduł 9, R3: postój przy atraktorze
+                b.stop_left -= 1
+                continue
             b.normal_move(self)
+            if stops:
+                self.env_stop_check(b)
             for f in b.followers:
                 f.follow(b)
         for ph in self.phantoms:
             ph.update_psychophysiology(self)
+            if stops and ph.stop_left > 0:
+                ph.stop_left -= 1
+                continue
             ph.normal_move(self)
+            if stops:
+                self.env_stop_check(ph)
         if self.phantoms:
             ph = self.phantoms[0]
             self.history.append((self.cycle, ph.adrenaline, ph.cortisol, ph.vigilance))
@@ -4014,6 +4477,253 @@ def test_child_zone_factor():
         return
     assert ph.distance_number(m, q) == 3
     assert ph.distance_number(m, q, 0.5) == 2                         # strefy × 0,5: ta sama odległość dalej
+
+
+
+def test_sex_off_and_neutral():
+    """Płeć z osobnego generatora: przy czynnikach 1,0 przebieg jak bez płci; domyślnie wyłączona nic nie losuje."""
+    base = {"bot_nb": 40, "end_cycle": 120, "bot_group_on": True, "bot_older_share": 0.3}
+    a = Model(dict(base), seed=5)
+    neutral = dict(base, sex_on=True, male_zone_factor=1.0, phantom_female_zone_factor=1.0, speed_factor_female=1.0,
+                   speed_factor_female_older=1.0)
+    b = Model(neutral, seed=5)
+    assert all(x.sex is None for x in a.bots) and a.phantoms[0].sex is None
+    assert any(x.sex == "F" for x in b.bots) and any(x.sex == "M" for x in b.bots) and b.phantoms[0].sex == "F"
+    for _ in range(120):
+        a.step()
+        b.step()
+    pa, pb = a.phantoms[0], b.phantoms[0]
+    assert (pa.total_adrenaline, pa.total_cortisol, pa.loc) == (pb.total_adrenaline, pb.total_cortisol, pb.loc)
+
+
+def test_sex_factors():
+    m = Model({"bot_nb": 400, "end_cycle": 5, "sex_on": True, "bot_older_share": 0.3, "planting": "none"}, seed=2)
+    p = m.p
+    men = [b for b in m.bots if b.sex == "M"]
+    assert 0.4 < len(men) / len(m.bots) < 0.6
+    assert all(b.zf == p["male_zone_factor"] for b in men)
+    assert all(b.zf == 1.0 for b in m.bots if b.sex == "F")
+    ref = Model({"bot_nb": 400, "end_cycle": 5, "bot_older_share": 0.3, "planting": "none"}, seed=2)
+    for b, r in zip(m.bots, ref.bots):
+        f = {"walk": p["speed_factor_female"], "older": p["speed_factor_female_older"]}.get(b.kind, 1.0) \
+            if b.sex == "F" else 1.0
+        assert abs(b.speed - r.speed * f) < 1e-12
+    ph = m.phantoms[0]
+    assert ph.zself == p["phantom_female_zone_factor"] and abs(ph.speed - ref.phantoms[0].speed * 0.95) < 1e-12
+    mm = Model({"bot_nb": 1, "end_cycle": 5, "sex_on": True, "phantom_sex": "M"}, seed=2)
+    assert mm.phantoms[0].zself == 1.0 and mm.phantoms[0].cgain == 1.0
+    for bad in ({"phantom_sex": "X"}, {"bot_female_share": 1.5}, {"male_zone_factor": 0.0}):
+        try:
+            Model(dict({"bot_nb": 2, "sex_on": True}, **bad), seed=1)
+        except ValueError:
+            continue
+        raise AssertionError("niepoprawne parametry płci powinny być zablokowane: %s" % bad)
+
+
+def test_sex_cortisol_gain():
+    m = _tiny_model({"sex_on": True, "phantom_female_cortisol_gain": 1.5})
+    ph = m.phantoms[0]
+    c, a = ph.cortisol, ph.adrenaline
+    ph.update_psychophysiology(m)
+    c1 = c * m.p["cortisol_cooldown"]
+    assert abs(ph.cortisol - (c1 + m.p["cortisol_gain"] * 1.5 * a / (c1 + 1) ** 2)) < 1e-12
+
+
+def test_visit_count_fixed_is_default():
+    """W-k: tryb fixed nic nie zmienia, także przy przestawionych parametrach wzoru."""
+    a = Model({"bot_nb": 30, "end_cycle": 100}, seed=4)
+    b = Model({"bot_nb": 30, "end_cycle": 100, "visit_pool": 999, "visit_hour": 20.0, "visit_park": "zachodni",
+               "visit_dark_on": True}, seed=4)
+    assert a.visit_info is None and b.visit_info is None and len(b.bots) == 30
+    a.run(); b.run()
+    assert a.metrics() == b.metrics()
+
+
+def test_visit_count_formula():
+    """Liczba botów = pula × udział s_g(h, m, dzień, Ta); wartości jak bank_share w SIPD (5b)."""
+    base = {"bot_count_mode": "visit", "visit_pool": 1000, "visit_present_share": 0.5, "visit_month": 7,
+            "visit_older_pool_share": 0.0, "visit_weekday": 6, "end_cycle": 5}
+    m = Model(dict(base, visit_hour=10.5), seed=1)
+    assert m.visit_info["n"] == 500 and len(m.bots) == 500 and m.p["bot_older_share"] == 0.0
+    m = Model(dict(base, visit_hour=10.5, visit_month=1), seed=1)
+    assert m.visit_info["n"] == 200                                    # styczeń × 0,4
+    wd = visit_counts(dict(resolved_params(dict(base, visit_weekday=2, visit_hour=10.5))))
+    assert wd["n"] == 150                                              # dzień roboczy 8–16 h × 0,3
+    old = visit_counts(resolved_params(dict(base, visit_hour=13.0, visit_park="staszica")))
+    assert old["older_pool_share"] == 0.290
+    assert old["n_older"] == 73 and old["n_regular"] == 248         # 72,5 -> 73; 1000 × 0,71 × 0,35 = 248,4999… -> 248
+
+
+def test_visit_count_weather_and_dark():
+    base = resolved_params({"bot_count_mode": "visit", "visit_pool": 1000, "visit_month": 7, "visit_hour": 15.0,
+                            "visit_weekday": 6, "visit_older_pool_share": 0.3})
+    typ = visit_counts(dict(base, visit_t_air=27.0, visit_t_typ=27.0))
+    hot = visit_counts(dict(base, visit_t_air=35.0, visit_t_typ=27.0))
+    assert typ == visit_counts(base)                                   # dzień typowy = bez pogody
+    assert hot["share_older"] / typ["share_older"] < hot["share_regular"] / typ["share_regular"] < 1.0
+    nost = visit_counts(dict(base, visit_t_air=35.0, visit_t_typ=27.0, visit_stay_heat_on=False))
+    assert nost["share_regular"] > hot["share_regular"]                # W-i: upał skraca też pobyt
+    jan = dict(base, visit_month=1)
+    ev, ev_d = visit_counts(dict(jan, visit_hour=19.0)), visit_counts(dict(jan, visit_hour=19.0, visit_dark_on=True))
+    md, md_d = visit_counts(dict(jan, visit_hour=12.0)), visit_counts(dict(jan, visit_hour=12.0, visit_dark_on=True))
+    assert ev_d["share_regular"] < ev["share_regular"] and md_d["share_regular"] > md["share_regular"]
+    for bad in ({"visit_park": "nowy"}, {"visit_dark_d": 0.0}, {"visit_hour_factors": [1.0] * 5}):
+        try:
+            Model(dict({"bot_count_mode": "visit"}, **bad), seed=1)
+        except ValueError:
+            continue
+        raise AssertionError("niepoprawne parametry wzoru odwiedzin: %s" % bad)
+
+
+def test_visit_count_population():
+    """Tryb population: suma obecnych po godzinach okna × 1 h = wejścia dnia × pobyt (h); konkurencja parków liniowo."""
+    base = resolved_params({"bot_count_mode": "population", "visit_park": "staszica", "visit_month": 7,
+                            "visit_weekday": 6, "visit_catchment_share": 0.5})
+    v = visit_counts(dict(base, visit_hour=10.0))
+    assert v["n"] > 0 and v["older_pool_share"] == 3716 / (27415 + 3716)
+    mf = base["visit_month_factors"]
+    s = 0.0
+    for j in range(64):                                                # całka po oknie 6–22 (kwadranse)
+        q = visit_counts(dict(base, visit_hour=6.0 + (j + 0.5) / 4.0))
+        s += (q["share_regular"] * 27415 + q["share_older"] * 3716) / 4.0
+    daily = 0.5 * (27415 * 0.135 + 3716 * 0.254) * mf[6] / (sum(mf) / 12.0)
+    assert abs(s - daily * 25.0 / 60.0) / s < 1e-9, (s, daily)
+    half = visit_counts(dict(base, visit_hour=10.0, visit_catchment_share=0.25))
+    assert abs(half["n"] - v["n"] / 2.0) <= 1
+
+
+def test_visit_count_huff_by_park():
+    """W-t a: visit_catchment_share = −1 bierze udział Huffa wg parku, osobno < 65 i 65+; bez parku 1."""
+    base = resolved_params({"bot_count_mode": "population", "visit_park": "zachodni", "visit_month": 7,
+                            "visit_weekday": 6, "visit_hour": 10.0})
+    v = visit_counts(base)
+    full = visit_counts(dict(base, visit_catchment_share=1.0))
+    c, c_old = VISIT_CATCHMENT_PARK["zachodni"]
+    assert abs(v["share_regular"] - c * full["share_regular"]) < 1e-12
+    assert abs(v["share_older"] - c_old * full["share_older"]) < 1e-12
+    nopark = resolved_params({"bot_count_mode": "population", "visit_population": 1000, "visit_population_older": 500})
+    one = resolved_params(dict(nopark, visit_catchment_share=1.0))
+    assert visit_counts(nopark)["n"] == visit_counts(one)["n"]
+
+
+def _env_lines():
+    # kwadrat: dolna krawędź 70 dB, prawa 60 dB z 2 atraktorami, lewa bez wartości, górna 52 dB
+    net = _square_net()
+    return [([net[0]], 70.0, 0), ([net[1]], 60.0, 2), ([net[2]], None, 1), ([net[3]], 52.0, 0)]
+
+
+def _env_model(params=None, seed=1):
+    pp = {"bot_nb": 0, "phantom_nb": 1}
+    pp.update(params or {})
+    return Model(pp, seed=seed, roads=_square_net(), obstacles=[], boundary=[], extras={"env_lines": _env_lines()})
+
+
+def test_visit_social_equilibrium():
+    """R5: Φ zgodne z erf; przy t ≈ 0 starsi spadają do m_min; przy t ≈ 1 bez zmian; punkt stały spełnia równanie."""
+    for x in (-2.0, -0.3, 0.0, 0.7, 2.5):
+        assert abs(_phi(x) - 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))) < 2e-7
+    base = resolved_params({"bot_count_mode": "population", "visit_park": "zachodni", "visit_month": 7,
+                            "visit_weekday": 6, "visit_hour": 10.0})
+    v0 = visit_counts(base)
+    assert visit_counts(dict(base, visit_social_on=True, visit_social_tol_mu=1.0, visit_social_tol_sd=0.0)) == v0
+    lo = visit_counts(dict(base, visit_social_on=True, visit_social_tol_mu=0.0, visit_social_tol_sd=0.0))
+    assert abs(lo["share_older"] - 0.05 * v0["share_older"]) < 1e-12 and lo["n_regular"] == v0["n_regular"]
+    p = dict(base, visit_social_on=True, visit_social_tol_mu=0.6, visit_social_tol_sd=0.05)
+    er, eo = 100.0, 60.0
+    mr, mo = _visit_social(p, er, eo)
+    s = er * mr / (er * mr + eo * mo)
+    assert mr == 1.0 and abs(mo - (1.0 - _phi((s - 0.6) / 0.05) * 0.95)) < 1e-9 and 0.05 < mo < 1.0
+    try:
+        _visit_social(dict(p, visit_social_groups=["youth"]), er, eo)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("R5: zła grupa przyjęta")
+
+
+def test_env_off_is_inert():
+    """Moduł 9 wyłączony: dane hałasu w sieci nic nie zmieniają (ten sam przebieg co bez nich)."""
+    a = Model({"bot_nb": 6, "phantom_nb": 1, "end_cycle": 300}, seed=3, roads=_square_net(), obstacles=[], boundary=[])
+    b = Model({"bot_nb": 6, "phantom_nb": 1, "end_cycle": 300}, seed=3, roads=_square_net(), obstacles=[], boundary=[],
+              extras={"env_lines": _env_lines()})
+    a.run(); b.run()
+    pa, pb = a.phantoms[0], b.phantoms[0]
+    assert (pa.total_adrenaline, pa.total_cortisol, pa.loc) == (pb.total_adrenaline, pb.total_cortisol, pb.loc)
+    assert b.edge_L is None and b.noise_w is None and b.env_rng is None
+
+
+def test_env_noise_edges_weights_and_recovery():
+    """N1: waga = długość × exp(β·max(0, L − 55)); brak wartości = noise_default_db; N2: r(L) liniowo 50–80 dB."""
+    m = _env_model({"noise_on": True})
+    byL = sorted(m.edge_L)
+    assert byL == [50.0, 52.0, 60.0, 70.0], byL
+    for e in m.net.edges:
+        assert abs(e.weight - e.length * math.exp(0.05 * max(0.0, m.edge_L[e.id] - 55.0))) < 1e-9
+    assert m.noise_r(50.0) == 1.0 and abs(m.noise_r(65.0) - (1.0 - 0.5 * 0.37)) < 1e-12 and abs(m.noise_r(90.0) - 0.63) < 1e-12
+    # N2: phantom na odcinku 70 dB traci adrenalinę wolniej niż przy wyłączonym N2
+    slow = _env_model({"noise_on": True, "noise_beta_path": 0.0})
+    fast = _env_model({"noise_on": True, "noise_beta_path": 0.0, "noise_recovery_on": False})
+    for mm in (slow, fast):
+        ph = mm.phantoms[0]
+        ph.edge = next(e for e in mm.net.edges if mm.edge_L[e.id] == 70.0)
+        ph.adrenaline, ph.cortisol = 5.0, 1.0
+        ph.update_psychophysiology(mm)
+    assert slow.phantoms[0].adrenaline > fast.phantoms[0].adrenaline
+    k = 1.0 - (1.0 - 0.99) * slow.noise_r(70.0)
+    assert abs(slow.phantoms[0].adrenaline - 5.0 * k) < 1e-9
+
+
+def test_env_noise_bots_avoid_switch():
+    """N1, S 6.12: noise_bots_avoid = false → boty (bot_graph plain) na samych długościach, phantom dalej omija hałas."""
+    on = _env_model({"noise_on": True, "bot_graph": "plain"})
+    off = _env_model({"noise_on": True, "bot_graph": "plain", "noise_bots_avoid": False})
+    assert on.bot_weights != on.net.lengths and off.bot_weights == off.net.lengths
+    assert [e.weight for e in on.net.edges] == [e.weight for e in off.net.edges]
+
+
+def test_env_noise_route_avoids_loud_edge():
+    """N1: przy dużym β trasa z (0,0) do (100,100) idzie cichą stroną (lewa + górna), nie głośną (dolna 70 dB)."""
+    m = _env_model({"noise_on": True, "noise_beta_path": 1.0})
+    src = next(e for e in m.net.edges if m.edge_L[e.id] == 70.0)
+    dst = next(e for e in m.net.edges if m.edge_L[e.id] == 52.0)
+    r = m.net.route((src, 0.0 if src.pts[0] == (0, 0) else src.length), (dst, dst.length / 2))
+    assert all(m.edge_L[e.id] != 60.0 for e, _a, _b in r), [m.edge_L[e.id] for e, _a, _b in r]
+
+
+def test_env_attractor_stops():
+    """R3: przy p = 1 wejście na odcinek z atraktorem zawsze zatrzymuje na 30–60 s; bez atraktora nigdy."""
+    m = _env_model({"att_stop_on": True, "att_stop_p": 1.0, "bot_nb": 0})
+    ph = m.phantoms[0]
+    for e in m.net.edges:
+        ph.edge, ph.stop_left, ph.stop_edge = e, 0, None
+        m.env_stop_check(ph)
+        if m.edge_stop[e.id]:
+            assert 100 <= ph.stop_left <= 200, ph.stop_left
+        else:
+            assert ph.stop_left == 0
+    ph.stop_left = 3
+    c0 = ph.loc
+    m.step()
+    assert ph.stop_left == 2 and ph.loc == c0          # postój: phantom stoi, stres liczony dalej
+    m2 = _env_model({"att_stop_on": True, "att_stop_p": 0.0, "bot_nb": 4, "end_cycle": 200})
+    m2.run()
+    assert m2.env_stops == 0
+
+
+def test_env_air_multiplier():
+    """A1: klasa PIJP 5 mnoży liczbę botów (population) przez 0,62; tabela z pliku wg miesiąca i godziny."""
+    import tempfile, os
+    base = resolved_params({"bot_count_mode": "population", "visit_park": "zachodni", "visit_month": 7,
+                            "visit_weekday": 6, "visit_hour": 10.0})
+    v0 = visit_counts(base)
+    v5 = visit_counts(dict(base, visit_air_on=True, visit_air_mode="class", visit_air_class=5))
+    assert abs(v5["share_regular"] - 0.62 * v0["share_regular"]) < 1e-12
+    d = tempfile.mkdtemp()
+    f = os.path.join(d, "air.csv")
+    with open(f, "w") as fh:
+        fh.write("month,hour,air_mult\n" + "".join("7,%d,%s\n" % (h, "0.9" if h == 10 else "1.0") for h in range(24)))
+    vt = visit_counts(dict(base, visit_air_on=True, visit_air_file=f))
+    assert abs(vt["share_older"] - 0.9 * v0["share_older"]) < 1e-12
 
 
 TESTS = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]
