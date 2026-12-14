@@ -1,0 +1,48 @@
+{
+ "staszica": {
+  "przeszkody_osm": 5,
+  "przeszkody_lidar": 1019,
+  "pow_lidar_m2": 10686,
+  "udzial_parku": 0.2449,
+  "pow_parku_m2": 43637
+ },
+ "poludniowy": {
+  "przeszkody_osm": 11,
+  "przeszkody_lidar": 3251,
+  "pow_lidar_m2": 28860,
+  "udzial_parku": 0.1249,
+  "pow_parku_m2": 231152
+ },
+ "grabiszynski": {
+  "przeszkody_osm": 21,
+  "przeszkody_lidar": 9217,
+  "pow_lidar_m2": 78611,
+  "udzial_parku": 0.1749,
+  "pow_parku_m2": 449404
+ },
+ "zachodni": {
+  "przeszkody_osm": 13,
+  "przeszkody_lidar": 7490,
+  "pow_lidar_m2": 50367,
+  "udzial_parku": 0.0696,
+  "pow_parku_m2": 723234
+ },
+ "szczytnicki": {
+  "przeszkody_osm": 91,
+  "przeszkody_lidar": 14500,
+  "pow_lidar_m2": 124045,
+  "udzial_parku": 0.1365,
+  "pow_parku_m2": 908570
+ },
+ "parametry": {
+  "pas_m": [
+   1.2,
+   2.5
+  ],
+  "VEG_MIN": 2,
+  "CLEAR_M": 1.0,
+  "BUF_M": 2.0,
+  "SIMPLIFY_M": 0.5,
+  "MIN_AREA_M2": 2.0
+ }
+}
