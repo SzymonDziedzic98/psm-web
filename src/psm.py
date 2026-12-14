@@ -214,6 +214,27 @@ DEFAULTS = {
     "visit_stay_heat_slope_older": 0.06,
     "visit_dark_on": False,        # W-m, W-n: ciemność d = 0,62 w zmierzchu, normalizacja w obrębie dnia 6–22
     "visit_dark_d": 0.62,
+    # Moduł 9 (decyzje H, P, R wg rekomendacji, S 4.12.2026; jak SIPD feature/srodowisko): hałas, powietrze, atraktory.
+    # Dane: właściwości linii ścieżek noise_db (LDWN mapy 2022, suma źródeł) i att_stop_n (atraktory ≤ 10 m od odcinka)
+    # z SIPD web/env_prep.py.
+    "noise_on": False,
+    "noise_default_db": 50.0,      # odcinek bez wartości (poniżej progu mapy 55 dB)
+    "noise_l0": 55.0,              # N1: próg „cichego obszaru” (dB)
+    "noise_beta_path": 0.05,       # N1: waga odcinka (trasa phantoma i botów) × exp(β·max(0, L − L0)), jak logit SIPD
+    "noise_bots_avoid": True,      # N1 dla botów (S 6.12: domyślnie tak; false = tylko phantom, wrażliwość)
+    "noise_recovery_on": True,     # N2: zanik adrenaliny i kortyzolu × r(L) (Alvarsson i in. 2010)
+    "noise_r_lo": 50.0,            # r = 1 do noise_r_lo dB, liniowo do noise_r_min przy noise_r_hi dB, dalej stałe
+    "noise_r_hi": 80.0,
+    "noise_r_min": 0.63,
+    "att_stop_on": False,          # R3 (R-d a, tylko wrażliwość): krótki postój botów i phantoma przy atraktorze
+    "att_stop_p": 0.1,             # p postoju na atraktor przy wejściu na odcinek: 1 − (1 − p)^n
+    "att_stop_min_s": 30.0,
+    "att_stop_max_s": 60.0,
+    "visit_air_on": False,         # A1 (P-a c, tylko wrażliwość): liczba botów (visit / population) × mnożnik powietrza
+    "visit_air_file": "",          # air_hourly.csv (month, hour, air_mult) z SIPD env_prep.py (GIOŚ, P-b a)
+    "visit_air_mode": "table",     # "table" = typowy dzień miesiąca; "class" = cały dzień w klasie visit_air_class
+    "visit_air_class": 4,          # PIJP 0 bardzo dobry … 5 bardzo zły
+    "visit_air_mullan": [1.0, 1.0, 0.94, 0.90, 0.78, 0.62],   # mnożnik wg klasy (Mullan; przypisanie S)
 }
 # Moduł 5c (W-r): udział starszych wśród spacerowiczów wg parku (spis 2021 + GUS BCL 2023;
 # skrypt doktorat/profile_agentow/wejscia_5c_wdrozenie/tabele_wejsciowe_5c.py), te same liczby co w SIPD
@@ -241,6 +262,26 @@ def _visit_dark(t, d, month):
     if dw < t < sr:
         return d + (1.0 - d) * (t - dw) / (sr - dw)
     return d
+
+
+def _visit_air(p, month, h):
+    """Moduł 9, A1: mnożnik liczby botów od jakości powietrza (tylko wrażliwość; 1 przy visit_air_on = false)."""
+    if not p["visit_air_on"]:
+        return 1.0
+    if p["visit_air_mode"] == "class":
+        k = int(p["visit_air_class"])
+        if not 0 <= k < len(p["visit_air_mullan"]):
+            raise ValueError("visit_air_class: 0–%d" % (len(p["visit_air_mullan"]) - 1))
+        return float(p["visit_air_mullan"][k])
+    if p["visit_air_mode"] != "table":
+        raise ValueError("visit_air_mode: table / class, nie %s" % p["visit_air_mode"])
+    if not p["visit_air_file"]:
+        raise ValueError("visit_air_mode = table wymaga visit_air_file (air_hourly.csv)")
+    with open(p["visit_air_file"], encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if int(r["month"]) == int(month) and int(r["hour"]) == int(h):
+                return float(r["air_mult"])
+    raise ValueError("%s: brak miesiąca %s, godziny %s" % (p["visit_air_file"], month, h))
 
 
 def visit_counts(p):
@@ -279,6 +320,8 @@ def visit_counts(p):
     def avail(older, hh):
         return p["visit_avail_adult_workday"][hh] if (p["visit_avail_on"] and workday and not older) else 1.0
 
+    air = _visit_air(p, month, h)
+
     def share(older, population=False):
         hours = p["visit_hour_factors_older"] if older else p["visit_hour_factors"]
         mf = p["visit_month_factors"]
@@ -302,6 +345,7 @@ def visit_counts(p):
             a = sum(hours[int(x)] * avail(older, int(x)) for x in qs)
             b = sum(hours[int(x)] * avail(older, int(x)) * _visit_dark(x, d, month) for x in qs)
             f *= _visit_dark(t, d, month) * (a / b if b > 0 else 1.0)
+        f *= air                                 # Moduł 9, A1: powietrze (1 przy visit_air_on = false)
         if population:                           # obecni = wejścia na godzinę × pobyt (h)
             return f * float(p["visit_stay_min"]) / 60.0
         return min(1.0, float(p["visit_present_share"]) * f)
@@ -333,6 +377,7 @@ CHOICES = {
     "bush_setback_scope": ["own", "all"],
     "season": ["summer", "winter"],
     "bot_count_mode": ["fixed", "visit", "population"],
+    "visit_air_mode": ["table", "class"],
 }
 
 HALL_BASE = {"intimate": 0.45, "personal": 1.2, "social": 3.6, "public": 10.0}
@@ -459,6 +504,20 @@ GUI_PARAMETERS = [
         ("visit_avail_on", "Dostępność w dni robocze"),
         ("visit_stay_heat_on", "Upał skraca pobyt"),
         ("visit_dark_on", "Ciemność"),
+        ("visit_air_on", "Powietrze (wrażliwość)"),
+        ("visit_air_file", "Plik powietrza (air_hourly.csv)"),
+        ("visit_air_mode", "Powietrze: table / class"),
+        ("visit_air_class", "Klasa PIJP dnia (class)"),
+    ]),
+    ("Hałas i atraktory (Moduł 9)", [
+        ("noise_on", "Hałas (mapa akustyczna 2022)"),
+        ("noise_l0", "Próg hałasu L0 (dB)"),
+        ("noise_beta_path", "β hałasu – trasa"),
+        ("noise_bots_avoid", "Boty też omijają hałas"),
+        ("noise_recovery_on", "Hałas spowalnia zanik stresu r(L)"),
+        ("noise_r_min", "r przy 80 dB"),
+        ("att_stop_on", "Krótki postój przy atraktorze"),
+        ("att_stop_p", "p postoju na atraktor"),
     ]),
     ("Ciemność i sezon", [
         ("dark_on", "Ciemność (widać tylko w kręgu lamp)"),
@@ -494,7 +553,9 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "bot_count_mode", "visit_pool", "visit_present_share", "visit_hour", "visit_month", "visit_weekday",
                 "visit_older_pool_share", "visit_park", "visit_t_air", "visit_t_typ", "visit_avail_on",
                 "visit_stay_heat_on", "visit_dark_on", "visit_population", "visit_population_older",
-                "visit_catchment_share", "visit_rate_day_regular", "visit_rate_day_older", "visit_stay_min"}
+                "visit_catchment_share", "visit_rate_day_regular", "visit_rate_day_older", "visit_stay_min",
+                "visit_air_on", "visit_air_file", "visit_air_mode", "visit_air_class", "noise_on", "noise_default_db",
+                "noise_l0", "noise_beta_path", "noise_bots_avoid", "att_stop_on", "att_stop_p", "att_stop_min_s", "att_stop_max_s"}
 
 
 def resolved_params(params=None):
@@ -695,6 +756,13 @@ def split_layers(features, props=None, extras=None):
             if extras is not None and (str(pr.get("bicycle", "")).lower() in ("yes", "designated")
                                        or pr.get("highway") == "cycleway"):
                 extras.setdefault("bike_lines", []).extend(parts)
+            if extras is not None and (pr.get("noise_db") not in (None, "") or pr.get("att_stop_n") not in (None, "")):
+                try:                             # Moduł 9: hałas i atraktory odcinka
+                    L = float(pr["noise_db"]) if pr.get("noise_db") not in (None, "") else None
+                    n = int(float(pr["att_stop_n"])) if pr.get("att_stop_n") not in (None, "") else 0
+                    extras.setdefault("env_lines", []).append((parts, L, n))
+                except ValueError:
+                    pass
             if extras is not None and pr.get("width") not in (None, ""):
                 try:
                     w = float(str(pr["width"]).replace(",", ".").replace("m", "").strip())
@@ -1843,8 +1911,11 @@ class Network:
 
     def reweight(self, aversion_strength):
         # waga = długość * (1 + aversion_strength * fear_memory)
+        nw = getattr(self, "noise_w", None)     # Moduł 9, N1: mnożnik hałasu odcinka (None = wyłączony)
         for e in self.edges:
             e.weight = e.length * (1.0 + aversion_strength * e.fear_memory)
+            if nw is not None:
+                e.weight *= nw[e.id]
         self.weights = [e.weight for e in self.edges]
 
     def random_location(self, rng):
@@ -1975,7 +2046,7 @@ class Obstacles:
 
 class Mover:
     __slots__ = ("edge", "s", "loc", "heading", "speed", "target", "target_loc", "route", "route_ver", "kind", "odo",
-                 "vel", "wps", "wpi", "road", "lead", "followers", "zf", "sex")
+                 "vel", "wps", "wpi", "road", "lead", "followers", "zf", "sex", "stop_left", "stop_edge")
 
     def __init__(self, net, rng, speed):
         self.edge, self.s = net.random_location(rng)
@@ -1995,6 +2066,8 @@ class Mover:
         self.followers = []         # grupy: członkowie i dzieci lidera
         self.zf = 1.0               # mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor; płeć: male_zone_factor)
         self.sex = None             # płeć: "F" / "M" (None = wyłączona albo dziecko)
+        self.stop_left = 0          # Moduł 9, R3: cykle postoju przy atraktorze
+        self.stop_edge = None       # R3: odcinek z poprzedniego cyklu (wejście na nowy = losowanie postoju)
 
     def follow(self, lead):
         """Grupy: członek w miejscu lidera (bez szyku: 0,5–0,8 m << strefy Halla × 4)."""
@@ -2191,10 +2264,14 @@ class Phantom(Mover):
         self.where_are_they = [self.distance_number(model, b.loc, b.zf * zs) for b in model.bots]
         if float(p["memory_s"]) > 0:
             self.remember(model)
-        self.cortisol = self.cortisol * p["cortisol_cooldown"]
+        cc, ac = p["cortisol_cooldown"], p["adrenaline_cooldown"]
+        if model.edge_L is not None and p["noise_on"] and p["noise_recovery_on"]:   # Moduł 9, N2: wolniejszy zanik w hałasie
+            r = model.noise_r(model.edge_L[self.edge.id])
+            cc, ac = 1.0 - (1.0 - cc) * r, 1.0 - (1.0 - ac) * r
+        self.cortisol = self.cortisol * cc
         self.cortisol = self.cortisol + p["cortisol_gain"] * self.cgain * self.adrenaline / ((self.cortisol + 1.0) * (self.cortisol + 1.0))
         self.vigilance = self.required_vigilance()
-        self.adrenaline = self.adrenaline * p["adrenaline_cooldown"]
+        self.adrenaline = self.adrenaline * ac
         self.adrenaline = self.adrenaline + self.vigilance
         self.where_were_they = self.where_are_they
         feared = self.adrenaline > p["adrenaline_threshold"]
@@ -2570,6 +2647,7 @@ class Model:
         if p["sex_on"]:
             self._setup_sex()
         self._setup_space(extras.get("width_lines") or [])
+        self._setup_env(extras.get("env_lines") or [])
         self.group_leads = []
         if p["bot_group_on"]:
             self._setup_bot_groups()
@@ -2578,6 +2656,64 @@ class Model:
             for ph in self.phantoms:
                 ph.scan_phase = srng.uniform(0.0, 2 * math.pi)
         self.rebuild_graph()
+
+    def _setup_env(self, env_lines):
+        """Moduł 9: hałas (noise_db) i liczba atraktorów (att_stop_n) każdego odcinka z najbliższej linii danych
+        (środek odcinka < BIKE_MATCH_M od linii), N1 (mnożnik wagi trasy); R3 ma osobny generator."""
+        p = self.p
+        self.noise_w = None
+        self.edge_L = None
+        self.edge_stop = None
+        self.env_rng = None
+        self.env_stops = 0
+        on_n, on_a = bool(p["noise_on"]), bool(p["att_stop_on"])
+        if not (on_n or on_a):
+            return
+        if float(p["noise_r_hi"]) <= float(p["noise_r_lo"]) or not 0.0 <= float(p["noise_r_min"]) <= 1.0:
+            raise ValueError("Moduł 9: noise_r_hi > noise_r_lo i 0 <= noise_r_min <= 1")
+        if not (0.0 <= float(p["att_stop_min_s"]) <= float(p["att_stop_max_s"]) and 0.0 <= float(p["att_stop_p"]) <= 1.0):
+            raise ValueError("Moduł 9: 0 <= att_stop_min_s <= att_stop_max_s, att_stop_p w [0, 1]")
+        L0 = float(p["noise_default_db"])
+        self.edge_L = [L0] * len(self.net.edges)
+        self.edge_stop = [0] * len(self.net.edges)
+        if env_lines:
+            idxs = [(SegIndex(parts, cell=10.0), L, n) for parts, L, n in env_lines]
+            for e in self.net.edges:
+                mid = e.point_at(e.length / 2)[0]
+                best = min(((ix.nearest(mid, limit=5.0), i) for i, (ix, _L, _n) in enumerate(idxs)), default=(9e9, -1))
+                if best[0] < BIKE_MATCH_M:
+                    _ix, L, n = idxs[best[1]]
+                    if L is not None:
+                        self.edge_L[e.id] = L
+                    self.edge_stop[e.id] = n
+        if on_n and float(p["noise_beta_path"]) > 0:
+            b, l0 = float(p["noise_beta_path"]), float(p["noise_l0"])
+            self.noise_w = [math.exp(b * max(0.0, L - l0)) for L in self.edge_L]
+            self.net.noise_w = self.noise_w
+            if self.bot_weights is not None and p["noise_bots_avoid"]:   # boty (bot_graph = plain): długość × hałas
+                self.bot_weights = [x * k for x, k in zip(self.net.lengths, self.noise_w)]
+        if on_a:
+            self.env_rng = random.Random(self.seed * 7919 + 9)
+
+    def noise_r(self, L):
+        """N2: mnożnik tempa zaniku stresu przy poziomie L (dB): 1 do noise_r_lo, liniowo do noise_r_min."""
+        p = self.p
+        lo, hi = float(p["noise_r_lo"]), float(p["noise_r_hi"])
+        t = min(1.0, max(0.0, (L - lo) / (hi - lo)))
+        return 1.0 - t * (1.0 - float(p["noise_r_min"]))
+
+    def env_stop_check(self, a):
+        """R3: po ruchu, przy wejściu na nowy odcinek, postój z p = 1 − (1 − att_stop_p)^n przez U(min, max) s."""
+        e = a.road if (self.sfm and a.road is not None) else a.edge
+        if e is a.stop_edge:
+            return
+        a.stop_edge = e
+        n = self.edge_stop[e.id] if e is not None else 0
+        p = self.p
+        if n and self.env_rng.random() < 1.0 - (1.0 - float(p["att_stop_p"])) ** n:
+            sec = self.env_rng.uniform(float(p["att_stop_min_s"]), float(p["att_stop_max_s"]))
+            a.stop_left = max(1, int(math.floor(sec / self.step_s + 0.5)))
+            self.env_stops += 1
 
     def _assign_bot_types(self, bike_lines):
         """Z3b, Z12: typy botów losowane osobnym generatorem po utworzeniu wszystkich agentów,
@@ -2820,6 +2956,9 @@ class Model:
         if ex.get("width_lines"):
             ex["width_lines"] = [([[(x - x0, y - y0) for x, y in part] for part in parts], w)
                                  for parts, w in ex["width_lines"]]
+        if ex.get("env_lines"):
+            ex["env_lines"] = [([[(x - x0, y - y0) for x, y in part] for part in parts], L, n)
+                               for parts, L, n in ex["env_lines"]]
         return feats[0][1], [f[1] for f in feats[1:-1]], feats[-1][1], ex
 
     # --- reflexy globalne ---
@@ -2831,6 +2970,8 @@ class Model:
                 w = list(self.net.lengths)
                 for eid, f in ph.fear.items():
                     w[eid] = self.net.lengths[eid] * (1.0 + beta * f)
+                if self.noise_w is not None:
+                    w = [x * k for x, k in zip(w, self.noise_w)]
                 ph.weights = w
         self.graph_version += 1
 
@@ -2859,15 +3000,26 @@ class Model:
             self.update_aversion()
         if self.cycle == int(p["end_cycle"]) - 1:
             self.save_results()
+        stops = self.env_rng is not None
         for b in self.bots:
             if b.lead is not None:            # grupy: członek idzie z liderem
                 continue
+            if stops and b.stop_left > 0:     # Moduł 9, R3: postój przy atraktorze
+                b.stop_left -= 1
+                continue
             b.normal_move(self)
+            if stops:
+                self.env_stop_check(b)
             for f in b.followers:
                 f.follow(b)
         for ph in self.phantoms:
             ph.update_psychophysiology(self)
+            if stops and ph.stop_left > 0:
+                ph.stop_left -= 1
+                continue
             ph.normal_move(self)
+            if stops:
+                self.env_stop_check(ph)
         if self.phantoms:
             ph = self.phantoms[0]
             self.history.append((self.cycle, ph.adrenaline, ph.cortisol, ph.vigilance))
@@ -4396,6 +4548,103 @@ def test_visit_count_huff_by_park():
     nopark = resolved_params({"bot_count_mode": "population", "visit_population": 1000, "visit_population_older": 500})
     one = resolved_params(dict(nopark, visit_catchment_share=1.0))
     assert visit_counts(nopark)["n"] == visit_counts(one)["n"]
+
+
+def _env_lines():
+    # kwadrat: dolna krawędź 70 dB, prawa 60 dB z 2 atraktorami, lewa bez wartości, górna 52 dB
+    net = _square_net()
+    return [([net[0]], 70.0, 0), ([net[1]], 60.0, 2), ([net[2]], None, 1), ([net[3]], 52.0, 0)]
+
+
+def _env_model(params=None, seed=1):
+    pp = {"bot_nb": 0, "phantom_nb": 1}
+    pp.update(params or {})
+    return Model(pp, seed=seed, roads=_square_net(), obstacles=[], boundary=[], extras={"env_lines": _env_lines()})
+
+
+def test_env_off_is_inert():
+    """Moduł 9 wyłączony: dane hałasu w sieci nic nie zmieniają (ten sam przebieg co bez nich)."""
+    a = Model({"bot_nb": 6, "phantom_nb": 1, "end_cycle": 300}, seed=3, roads=_square_net(), obstacles=[], boundary=[])
+    b = Model({"bot_nb": 6, "phantom_nb": 1, "end_cycle": 300}, seed=3, roads=_square_net(), obstacles=[], boundary=[],
+              extras={"env_lines": _env_lines()})
+    a.run(); b.run()
+    pa, pb = a.phantoms[0], b.phantoms[0]
+    assert (pa.total_adrenaline, pa.total_cortisol, pa.loc) == (pb.total_adrenaline, pb.total_cortisol, pb.loc)
+    assert b.edge_L is None and b.noise_w is None and b.env_rng is None
+
+
+def test_env_noise_edges_weights_and_recovery():
+    """N1: waga = długość × exp(β·max(0, L − 55)); brak wartości = noise_default_db; N2: r(L) liniowo 50–80 dB."""
+    m = _env_model({"noise_on": True})
+    byL = sorted(m.edge_L)
+    assert byL == [50.0, 52.0, 60.0, 70.0], byL
+    for e in m.net.edges:
+        assert abs(e.weight - e.length * math.exp(0.05 * max(0.0, m.edge_L[e.id] - 55.0))) < 1e-9
+    assert m.noise_r(50.0) == 1.0 and abs(m.noise_r(65.0) - (1.0 - 0.5 * 0.37)) < 1e-12 and abs(m.noise_r(90.0) - 0.63) < 1e-12
+    # N2: phantom na odcinku 70 dB traci adrenalinę wolniej niż przy wyłączonym N2
+    slow = _env_model({"noise_on": True, "noise_beta_path": 0.0})
+    fast = _env_model({"noise_on": True, "noise_beta_path": 0.0, "noise_recovery_on": False})
+    for mm in (slow, fast):
+        ph = mm.phantoms[0]
+        ph.edge = next(e for e in mm.net.edges if mm.edge_L[e.id] == 70.0)
+        ph.adrenaline, ph.cortisol = 5.0, 1.0
+        ph.update_psychophysiology(mm)
+    assert slow.phantoms[0].adrenaline > fast.phantoms[0].adrenaline
+    k = 1.0 - (1.0 - 0.99) * slow.noise_r(70.0)
+    assert abs(slow.phantoms[0].adrenaline - 5.0 * k) < 1e-9
+
+
+def test_env_noise_bots_avoid_switch():
+    """N1, S 6.12: noise_bots_avoid = false → boty (bot_graph plain) na samych długościach, phantom dalej omija hałas."""
+    on = _env_model({"noise_on": True, "bot_graph": "plain"})
+    off = _env_model({"noise_on": True, "bot_graph": "plain", "noise_bots_avoid": False})
+    assert on.bot_weights != on.net.lengths and off.bot_weights == off.net.lengths
+    assert [e.weight for e in on.net.edges] == [e.weight for e in off.net.edges]
+
+
+def test_env_noise_route_avoids_loud_edge():
+    """N1: przy dużym β trasa z (0,0) do (100,100) idzie cichą stroną (lewa + górna), nie głośną (dolna 70 dB)."""
+    m = _env_model({"noise_on": True, "noise_beta_path": 1.0})
+    src = next(e for e in m.net.edges if m.edge_L[e.id] == 70.0)
+    dst = next(e for e in m.net.edges if m.edge_L[e.id] == 52.0)
+    r = m.net.route((src, 0.0 if src.pts[0] == (0, 0) else src.length), (dst, dst.length / 2))
+    assert all(m.edge_L[e.id] != 60.0 for e, _a, _b in r), [m.edge_L[e.id] for e, _a, _b in r]
+
+
+def test_env_attractor_stops():
+    """R3: przy p = 1 wejście na odcinek z atraktorem zawsze zatrzymuje na 30–60 s; bez atraktora nigdy."""
+    m = _env_model({"att_stop_on": True, "att_stop_p": 1.0, "bot_nb": 0})
+    ph = m.phantoms[0]
+    for e in m.net.edges:
+        ph.edge, ph.stop_left, ph.stop_edge = e, 0, None
+        m.env_stop_check(ph)
+        if m.edge_stop[e.id]:
+            assert 100 <= ph.stop_left <= 200, ph.stop_left
+        else:
+            assert ph.stop_left == 0
+    ph.stop_left = 3
+    c0 = ph.loc
+    m.step()
+    assert ph.stop_left == 2 and ph.loc == c0          # postój: phantom stoi, stres liczony dalej
+    m2 = _env_model({"att_stop_on": True, "att_stop_p": 0.0, "bot_nb": 4, "end_cycle": 200})
+    m2.run()
+    assert m2.env_stops == 0
+
+
+def test_env_air_multiplier():
+    """A1: klasa PIJP 5 mnoży liczbę botów (population) przez 0,62; tabela z pliku wg miesiąca i godziny."""
+    import tempfile, os
+    base = resolved_params({"bot_count_mode": "population", "visit_park": "zachodni", "visit_month": 7,
+                            "visit_weekday": 6, "visit_hour": 10.0})
+    v0 = visit_counts(base)
+    v5 = visit_counts(dict(base, visit_air_on=True, visit_air_mode="class", visit_air_class=5))
+    assert abs(v5["share_regular"] - 0.62 * v0["share_regular"]) < 1e-12
+    d = tempfile.mkdtemp()
+    f = os.path.join(d, "air.csv")
+    with open(f, "w") as fh:
+        fh.write("month,hour,air_mult\n" + "".join("7,%d,%s\n" % (h, "0.9" if h == 10 else "1.0") for h in range(24)))
+    vt = visit_counts(dict(base, visit_air_on=True, visit_air_file=f))
+    assert abs(vt["share_older"] - 0.9 * v0["share_older"]) < 1e-12
 
 
 TESTS = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]
