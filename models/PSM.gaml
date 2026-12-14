@@ -71,6 +71,15 @@ global {
 	float bot_bike_speed_kmh <- 16.0;
 	float bot_bike_speed_sd <- 1.0;    // m/s
 	bool bike_paths_only <- false;     // rowerzyści tylko na odcinkach z atrybutem bicycle = yes/designated
+	// Grupy botów i dzieci (gałąź feature/grupy-dzieci; domyślnie wyłączone; jak _setup_bot_groups w porcie):
+	// piesi (walk, older) w jednostkach 1–5 osób; lider idzie jak dotąd, reszta w jego miejscu (przy path_space
+	// poza siłą społeczną); dzieci-boty ponad bot_nb; każdy bot grupy to osobny bodziec
+	bool bot_group_on <- false;
+	string bot_group_shares <- "0.34,0.30,0.18,0.12,0.06";   // udział jednostek o wielkości 1, 2, 3, 4, 5 osób
+	float bot_group_speed_penalty <- 0.03;   // prędkość grupy = najwolniejszy × (1 - kara × (n - 1)) (Moussaïd 2010)
+	float bot_child_share <- 0.4;            // udział grup 2+ z dzieckiem [założenie]
+	float bot_child_speed_factor <- 0.8;     // mnożnik prędkości dziecka (Rygelová 2023)
+	float child_zone_factor <- 1.0;          // strefy Halla wobec dziecka × czynnik (przed phantomem)
 	graph bike_network;
 	list<road> bike_roads <- [];
 	// Z4, Z4b: stożek widzenia i strefy za plecami
@@ -242,6 +251,8 @@ global {
 				placed << location;
 			}
 		}
+		// grupy botów i dzieci (po przestrzeni ścieżki: członkowie poza walkers)
+		if (bot_group_on) { do setup_bot_groups; }
 		// Z4c: losowa faza rozglądania się (losowanie tylko przy scan_amp_deg > 0)
 		if (scan_amp_deg > 0.0) {
 			ask phantom { scan_phase <- rnd(360.0); }
@@ -259,6 +270,56 @@ global {
 		do rebuild_graph;
 		// <<< FEEDBACK
     }
+
+	// grupy: podział pieszych botów na jednostki (jak _setup_bot_groups w porcie)
+	action setup_bot_groups {
+		list<float> sh <- (bot_group_shares split_with ",;") collect float(each);
+		if (empty(sh) or !empty(sh where (each < 0)) or sum(sh) <= 0) { error "bot_group_shares: nieujemne udziały o dodatniej sumie"; }
+		float tot <- sum(sh);
+		sh <- sh collect (each / tot);
+		list<bot> pool <- shuffle(bot where (each.kind = "walk" or each.kind = "older"));
+		int i <- 0;
+		loop while: i < length(pool) {
+			float u <- rnd(1.0);
+			int k <- length(sh);
+			float acc <- 0.0;
+			bool found <- false;
+			loop j from: 0 to: length(sh) - 1 {
+				if (!found) {
+					acc <- acc + sh[j];
+					if (u < acc) { k <- j + 1; found <- true; }
+				}
+			}
+			int nchild <- 0;
+			if (k >= 2 and flip(bot_child_share)) { nchild <- (k = 2) ? 1 : rnd(1, 2); }
+			int na <- min([k - nchild, length(pool) - i]);
+			list<bot> adults <- copy_between(pool, i, i + na);
+			i <- i + na;
+			if (length(adults) + nchild >= 2) {
+				bot lead <- adults[0];
+				list<bot> kids <- [];
+				if (nchild > 0) {
+					create bot number: nchild returns: made {
+						kind <- "child";
+						zf <- child_zone_factor;
+						speed <- max([0.0, (bot_speed_kmh #km/#h + gauss(0, bot_speed_sd)) * bot_child_speed_factor]);
+						shape <- triangle(5);
+					}
+					kids <- made;
+				}
+				int n <- length(adults) + nchild;
+				float slow <- min((adults collect each.speed) + (kids collect each.speed));
+				ask lead {
+					speed <- slow * max([0.05, 1.0 - bot_group_speed_penalty * (n - 1)]);
+					followers <- copy_between(adults, 1, length(adults)) + kids;
+					loop f over: followers {
+						ask f { lead_bot <- myself; location <- myself.location; heading <- myself.heading; target <- myself.target; }
+					}
+				}
+			}
+		}
+		if (path_space) { walkers <- walkers where (bot(each) = nil or bot(each).lead_bot = nil); }
+	}
 
 	// >>> FEEDBACK: przebudowa ważonego grafu <<<
 	action rebuild_graph {
@@ -311,7 +372,10 @@ species obstacle {
 
 species bot skills: [pedestrian] {
 	point target;
-	string kind <- "walk";   // Z3b, Z12: walk / older / run / bike
+	string kind <- "walk";   // Z3b, Z12: walk / older / run / bike; grupy: child
+	bot lead_bot <- nil;     // grupy: lider, z którym bot idzie
+	list<bot> followers <- [];   // grupy: członkowie i dzieci lidera
+	float zf <- 1.0;         // grupy: mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor)
 
 	// Z14: start w losowym miejscu przekroju ścieżki (do 20 prób bez nakładania), ciało = punkt, parametry SFM
 	action setup_space(list<point> placed) {
@@ -340,7 +404,7 @@ species bot skills: [pedestrian] {
 		obstacle_species <- [];
 	}
 
-	reflex normal_move {
+	reflex normal_move when: lead_bot = nil {   // grupy: członek idzie w miejscu lidera (ustawia go lider)
 		bool on_bike_net <- (kind = "bike") and (bike_network != nil);
 		if (path_space) {
 			point start <- location;
@@ -367,6 +431,9 @@ species bot skills: [pedestrian] {
 					do goto target: target on: (bots_plain_graph ? bot_network : road_network);
 				}
 			}
+		}
+		loop f over: followers {               // grupy: członkowie w miejscu lidera
+			ask f { location <- myself.location; heading <- myself.heading; target <- myself.target; }
 		}
 	}
 
@@ -439,7 +506,7 @@ species phantom skills: [pedestrian] {
    list<int> mem_cycle <- [];
 
    reflex update_psychophysiology {
-      where_are_they <- bot collect distance_number(each.location);
+      where_are_they <- bot collect ((each.zf = 1.0) ? distance_number(each.location) : distance_number_z(each.location, each.zf));
       if (memory_s > 0.0) {
          if (length(mem_level) != length(where_are_they)) {
             mem_level <- list_with(length(where_are_they), 0);
@@ -513,6 +580,20 @@ species phantom skills: [pedestrian] {
       if (social_perception_geometry covers loc)   { return 2; }
       if (public_perception_geometry covers loc)   { return 1; }
       return 0;
+   }
+
+   // grupy: strefa wobec dziecka – widoczność jak dla dorosłego, poziom z odległości / zf (tylko przed phantomem)
+   int distance_number_z(geometry loc, float zfac) {
+      int z <- distance_number(loc);
+      if (z = 0) { return 0; }
+      float d <- location distance_to loc;
+      if (fov_deg < 360.0 and d > 0.0) {
+         float off <- (self towards loc) - look;
+         off <- abs(off - 360.0 * floor((off + 180.0) / 360.0));
+         if (off > fov_deg / 2.0) { return z; }
+      }
+      d <- d / zfac;
+      return (d <= intimate) ? 4 : ((d <= personal) ? 3 : ((d <= social) ? 2 : ((d <= public) ? 1 : 0)));
    }
 
    float required_vigilance {
@@ -658,6 +739,12 @@ experiment Hall  type: gui {
 	parameter "Prędkość rowerzystów (km/h)" var: bot_bike_speed_kmh category: "Typy botów";
 	parameter "Odch. std. rowerzystów (m/s)" var: bot_bike_speed_sd category: "Typy botów";
 	parameter "Rowerzyści tylko na drogach rowerowych" var: bike_paths_only category: "Typy botów";
+	parameter "Grupy botów i dzieci" var: bot_group_on category: "Grupy i dzieci";
+	parameter "Udział jednostek 1–5 osób" var: bot_group_shares category: "Grupy i dzieci";
+	parameter "Spadek prędkości na osobę w grupie" var: bot_group_speed_penalty category: "Grupy i dzieci";
+	parameter "Udział grup z dzieckiem (wśród 2+)" var: bot_child_share category: "Grupy i dzieci";
+	parameter "Mnożnik prędkości dziecka" var: bot_child_speed_factor category: "Grupy i dzieci";
+	parameter "Strefy wobec dziecka × czynnik" var: child_zone_factor category: "Grupy i dzieci";
 	parameter "Kąt stożka widzenia (°)" var: fov_deg category: "Percepcja";
 	parameter "Mnożnik stref za plecami" var: rear_factor category: "Percepcja";
 	parameter "Strefy za plecami (od intymnej)" var: rear_zones category: "Percepcja";

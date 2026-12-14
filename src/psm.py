@@ -112,6 +112,16 @@ DEFAULTS = {
     "bot_bike_speed_kmh": 16.0,
     "bot_bike_speed_sd": 1.0,      # m/s
     "bike_paths_only": False,      # rowerzyści tylko na ścieżkach z bicycle = yes/designated (albo highway = cycleway)
+    # Grupy botów i dzieci (gałąź feature/grupy-dzieci; domyślnie wyłączone = wynik jak dotąd).
+    # Piesi (walk, older) dzieleni na jednostki 1–5 osób; lider idzie jak dotąd, reszta w jego miejscu (bez szyku,
+    # przy path_space poza siłą społeczną); dzieci-boty dodawane ponad bot_nb. Każdy bot grupy to osobny bodziec
+    # (decyzja G-g a). Źródła: doktorat/profile_agentow/grupy_i_dzieci_propozycja_2026-12-02.md
+    "bot_group_on": False,
+    "bot_group_shares": "0.34,0.30,0.18,0.12,0.06",  # udział jednostek o wielkości 1, 2, 3, 4, 5 osób
+    "bot_group_speed_penalty": 0.03,   # prędkość grupy = najwolniejszy × (1 - kara × (n - 1)) (Moussaïd 2010)
+    "bot_child_share": 0.4,        # udział grup 2+ z dzieckiem (1 dziecko w parze, 1–2 w grupie 3+) [założenie]
+    "bot_child_speed_factor": 0.8,  # mnożnik prędkości dziecka (6 lat 1,13 m/s, Rygelová 2023)
+    "child_zone_factor": 1.0,      # strefy Halla wobec dziecka × czynnik (przed phantomem); 0,5 = wrażliwość (Fry, Willis 1971)
     # Z4/Z4b: stożek widzenia phantoma i strefy "za plecami"
     "fov_deg": 360.0,              # kąt stożka widzenia; 360 = jak dotąd (okręgi)
     "rear_factor": 1.0,            # mnożnik promieni stref poza stożkiem (Yu i in. 2020: tył ≈ 0,6 przodu)
@@ -222,6 +232,14 @@ GUI_PARAMETERS = [
         ("bot_bike_speed_sd", "Odch. std. prędkości rowerzystów (m/s)"),
         ("bike_paths_only", "Rowerzyści tylko na drogach rowerowych"),
     ]),
+    ("Grupy i dzieci", [
+        ("bot_group_on", "Grupy botów i dzieci"),
+        ("bot_group_shares", "Udział jednostek 1–5 osób"),
+        ("bot_group_speed_penalty", "Spadek prędkości na osobę w grupie"),
+        ("bot_child_share", "Udział grup z dzieckiem (wśród 2+)"),
+        ("bot_child_speed_factor", "Mnożnik prędkości dziecka"),
+        ("child_zone_factor", "Strefy wobec dziecka × czynnik"),
+    ]),
     ("Percepcja phantoma", [
         ("fov_deg", "Kąt stożka widzenia (°; 360 = okręgi)"),
         ("rear_factor", "Mnożnik stref za plecami"),
@@ -274,6 +292,7 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "bush_form", "bush_band_width", "bush_band_length",
                 "bot_older_share", "bot_older_speed_factor", "bot_run_share", "bot_run_speed_kmh", "bot_run_speed_sd",
                 "bot_bike_share", "bot_bike_speed_kmh", "bot_bike_speed_sd", "bike_paths_only",
+                "bot_group_on", "bot_group_shares", "bot_group_speed_penalty", "bot_child_share", "bot_child_speed_factor",
                 "fov_deg", "rear_factor", "rear_zones", "scan_amp_deg", "dark_on", "path_space", "path_width_m", "lamp_radius", "season", "bush_evergreen_share"}
 
 
@@ -1755,7 +1774,7 @@ class Obstacles:
 
 class Mover:
     __slots__ = ("edge", "s", "loc", "heading", "speed", "target", "target_loc", "route", "route_ver", "kind", "odo",
-                 "vel", "wps", "wpi", "road")
+                 "vel", "wps", "wpi", "road", "lead", "followers", "zf")
 
     def __init__(self, net, rng, speed):
         self.edge, self.s = net.random_location(rng)
@@ -1771,6 +1790,14 @@ class Mover:
         self.wps = None             # Z14: punkty trasy [(punkt, krawędź)] (GAMA waypoints)
         self.wpi = 0
         self.road = None            # Z14: krawędź bieżącego punktu trasy (rejestracja jak agents_on w GAMA)
+        self.lead = None            # grupy: lider, z którym bot idzie (None = sam albo lider)
+        self.followers = []         # grupy: członkowie i dzieci lidera
+        self.zf = 1.0               # mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor)
+
+    def follow(self, lead):
+        """Grupy: członek w miejscu lidera (bez szyku: 0,5–0,8 m << strefy Halla × 4)."""
+        self.edge, self.s, self.loc, self.heading = lead.edge, lead.s, lead.loc, lead.heading
+        self.target, self.target_loc = lead.target, lead.target_loc
 
     def normal_move(self, model):
         if model.sfm:
@@ -1865,7 +1892,7 @@ class Phantom(Mover):
         # phantom: wspólny graf albo własne wagi z własnej pamięci strachu (fear_scope = "individual")
         return self.weights if model.p["fear_scope"] == "individual" else None
 
-    def distance_number(self, model, q):
+    def distance_number(self, model, q, zf=1.0):
         d = dist(self.loc, q)
         p = model.p
         if model.cone_half is not None:
@@ -1880,6 +1907,8 @@ class Phantom(Mover):
             return 0
         if not model.obstacles.visible(self.loc, q, model._ignore):
             return 0
+        if zf != 1.0:               # grupy: strefy wobec dziecka × child_zone_factor (tylko przed phantomem)
+            d = d / zf
         if d <= p["intimate"]:
             return 4
         if d <= p["personal"]:
@@ -1951,7 +1980,7 @@ class Phantom(Mover):
         model._ignore = model.obstacles.containing(self.loc)
         if model.cone_half is not None:
             self.update_gaze(model)
-        self.where_are_they = [self.distance_number(model, b.loc) for b in model.bots]
+        self.where_are_they = [self.distance_number(model, b.loc, b.zf) for b in model.bots]
         if float(p["memory_s"]) > 0:
             self.remember(model)
         self.cortisol = self.cortisol * p["cortisol_cooldown"]
@@ -2328,6 +2357,9 @@ class Model:
                          for _ in range(int(p["phantom_nb"]))]
         self._assign_bot_types(extras.get("bike_lines") or [])
         self._setup_space(extras.get("width_lines") or [])
+        self.group_leads = []
+        if p["bot_group_on"]:
+            self._setup_bot_groups()
         if float(p["scan_amp_deg"]) > 0:
             srng = random.Random(self.seed ^ 0x6A2E)
             for ph in self.phantoms:
@@ -2369,6 +2401,58 @@ class Model:
                         b.edge, b.s = e, prng.uniform(0.0, e.length)
                         b.loc, b.heading = e.point_at(b.s)
                         b.target, b.target_loc, b.route = (e, b.s), b.loc, None
+
+    def _setup_bot_groups(self):
+        """Grupy: podział pieszych botów (walk, older) na jednostki wg bot_group_shares; w grupie 2+ z p =
+        bot_child_share 1 (para) albo 1–2 (grupa 3+) miejsca zajmują dzieci-boty dodane ponad bot_nb.
+        Osobny generator (seed ^ 0x6A0F): przy wyłączonych grupach nic się nie losuje."""
+        p = self.p
+        try:
+            sh = [float(x) for x in str(p["bot_group_shares"]).replace(";", ",").split(",") if x.strip()]
+        except ValueError:
+            raise ValueError("bot_group_shares: liczby oddzielone przecinkami")
+        if not sh or any(x < 0 for x in sh) or sum(sh) <= 0:
+            raise ValueError("bot_group_shares: nieujemne udziały o dodatniej sumie")
+        tot = sum(sh)
+        sh = [x / tot for x in sh]
+        grng = random.Random(self.seed ^ 0x6A0F)
+        kmh = 1000.0 / 3600.0
+        pool = [b for b in self.bots if b.kind in ("walk", "older")]
+        grng.shuffle(pool)
+        i = 0
+        while i < len(pool):
+            u, k, acc = grng.random(), len(sh), 0.0
+            for j, x in enumerate(sh):
+                acc += x
+                if u < acc:
+                    k = j + 1
+                    break
+            nchild = 0
+            if k >= 2 and grng.random() < float(p["bot_child_share"]):
+                nchild = 1 if k == 2 else grng.randint(1, 2)
+            adults = pool[i:i + k - nchild]
+            i += k - nchild
+            if len(adults) + nchild < 2:
+                continue
+            lead = adults[0]
+            kids = []
+            for _ in range(nchild):
+                c = Mover(self.net, grng, 0.0)
+                c.kind = "child"
+                c.zf = float(p["child_zone_factor"])
+                c.speed = max(0.0, (float(p["bot_speed_kmh"]) * kmh + grng.gauss(0.0, float(p["bot_speed_sd"])))
+                              * float(p["bot_child_speed_factor"]))
+                kids.append(c)
+            self.bots.extend(kids)
+            n = len(adults) + nchild
+            lead.speed = min(b.speed for b in adults + kids) * max(0.05, 1.0 - float(p["bot_group_speed_penalty"]) * (n - 1))
+            lead.followers = adults[1:] + kids
+            for f in lead.followers:
+                f.lead = lead
+                f.follow(lead)
+            self.group_leads.append(lead)
+        if self.sfm:                 # członkowie poza siłą społeczną i twardym rdzeniem (idą w miejscu lidera)
+            self.walkers = [a for a in self.walkers if a.lead is None]
 
     def _setup_space(self, width_lines):
         """Z14: połowa szerokości każdego odcinka (właściwość width, gdy środek odcinka leży ≤ 3 m od takiej linii;
@@ -2521,7 +2605,11 @@ class Model:
         if self.cycle == int(p["end_cycle"]) - 1:
             self.save_results()
         for b in self.bots:
+            if b.lead is not None:            # grupy: członek idzie z liderem
+                continue
             b.normal_move(self)
+            for f in b.followers:
+                f.follow(b)
         for ph in self.phantoms:
             ph.update_psychophysiology(self)
             ph.normal_move(self)
@@ -3897,6 +3985,35 @@ def test_sfm_width_property_per_edge():
     m = Model({"path_space": True, "bot_nb": 0}, seed=1, roads=r, obstacles=o, boundary=b, extras=inp.extras)
     halves = sorted(m.edge_half)
     assert abs(halves[0] - 1.25) < 1e-9 and abs(halves[-1] - 2.0) < 1e-9, halves
+
+
+def test_bot_groups_off_and_on():
+    m = Model({"bot_nb": 60, "end_cycle": 50}, seed=3)
+    assert m.group_leads == [] and len(m.bots) == 60 and all(b.lead is None and b.zf == 1.0 for b in m.bots)
+    m = Model({"bot_nb": 60, "end_cycle": 50, "bot_group_on": True, "bot_older_share": 0.2, "bot_bike_share": 0.1,
+               "child_zone_factor": 0.5}, seed=3)
+    kids = [b for b in m.bots if b.kind == "child"]
+    assert m.group_leads and kids and len(m.bots) == 60 + len(kids)
+    assert all(b.zf == 0.5 for b in kids) and all(b.lead is not None for b in kids)
+    assert all(b.lead is None for b in m.bots if b.kind == "bike")       # grupy tylko z pieszych
+    for lead in m.group_leads:
+        n = 1 + len(lead.followers)
+        assert 2 <= n <= 5 and all(f.lead is lead for f in lead.followers)
+    m.run()
+    for lead in m.group_leads:
+        assert all(f.loc == lead.loc for f in lead.followers)            # członkowie idą w miejscu lidera
+
+
+def test_child_zone_factor():
+    m = Model({"bot_nb": 1, "end_cycle": 5, "planting": "none"}, seed=1)
+    ph = m.phantoms[0]
+    p = m.p
+    q = (ph.loc[0] + p["personal"] * 0.9, ph.loc[1])
+    m._ignore = set()
+    if not m.obstacles.visible(ph.loc, q, m._ignore):
+        return
+    assert ph.distance_number(m, q) == 3
+    assert ph.distance_number(m, q, 0.5) == 2                         # strefy × 0,5: ta sama odległość dalej
 
 
 TESTS = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_") and callable(fn)]
