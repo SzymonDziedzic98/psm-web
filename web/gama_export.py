@@ -82,7 +82,10 @@ SAME_NAME = [("end_cycle", "int"), ("phantom_speed_kmh", "float"), ("bot_speed_k
              # Moduł 9: hałas i atraktory (dane odcinków w polach SHP noise_db, att_stop_n)
              ("noise_on", "bool"), ("noise_default_db", "float"), ("noise_l0", "float"), ("noise_beta_path", "float"), ("noise_bots_avoid", "bool"),
              ("noise_recovery_on", "bool"), ("noise_r_lo", "float"), ("noise_r_hi", "float"), ("noise_r_min", "float"),
-             ("att_stop_on", "bool"), ("att_stop_p", "float"), ("att_stop_min_s", "float"), ("att_stop_max_s", "float")]
+             ("att_stop_on", "bool"), ("att_stop_p", "float"), ("att_stop_min_s", "float"), ("att_stop_max_s", "float"),
+             # T5: koszt trasy w słońcu (cień odcinka w polach SHP shade, shade_leaf)
+             ("route_sun_on", "bool"), ("route_sun_beta", "float"), ("route_sun_tree_rho", "float"),
+             ("route_sun_bots", "bool"), ("path_shade_default", "float")]
 
 # parametry, które zapisuje geometria w SHP, i te, których GAML nie ma
 IN_SHP = ("park", "park_seed", "park_width", "park_height", "park_bushes", "planting", "planting_seed", "bush_area_total",
@@ -159,17 +162,21 @@ def _shp(shape_type, parts_list):
 
 
 def _dbf(n, env=None):
-    """Pole numeryczne id; przy env = [(noise_db, att_stop_n)] także pola Modułu 9."""
+    """Pole numeryczne id; przy env = [(noise_db, att_stop_n)] także pola Modułu 9; przy krotkach 4-elementowych
+    także cień odcinka T5 (shade, shade_leaf: nazwa DBF ma najwyżej 10 znaków)."""
     if env is None:
         head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 + 1, 1 + 10)
         field = b"id".ljust(11, b"\0") + b"N" + b"\0" * 4 + bytes([10, 0]) + b"\0" * 14
         rows = b"".join(b" " + str(i).rjust(10).encode() for i in range(n))
         return head + field + b"\r" + rows + b"\x1a"
     fields = [(b"id", 10, 0), (b"noise_db", 8, 1), (b"att_stop_n", 6, 0)]
+    if env and len(env[0]) == 4:                       # T5: cień odcinka
+        fields += [(b"shade", 6, 3), (b"shade_leaf", 6, 3)]
     head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 * len(fields) + 1, 1 + sum(w for _f, w, _d in fields))
     desc = b"".join(f.ljust(11, b"\0") + b"N" + b"\0" * 4 + bytes([w, d]) + b"\0" * 14 for f, w, d in fields)
-    rows = b"".join(b" " + str(i).rjust(10).encode() + ("%.1f" % L).rjust(8).encode() + str(int(k)).rjust(6).encode()
-                    for i, (L, k) in enumerate(env))
+    rows = b"".join(b" " + str(i).rjust(10).encode() + ("%.1f" % t[0]).rjust(8).encode() + str(int(t[1])).rjust(6).encode()
+                    + b"".join(("%.3f" % x).rjust(6).encode() for x in t[2:])
+                    for i, t in enumerate(env))
     return head + desc + b"\r" + rows + b"\x1a"
 
 
@@ -292,6 +299,10 @@ def build(model, p, gaml_src):
     env = None
     if getattr(model, "edge_L", None) is not None:   # Moduł 9: hałas i atraktory odcinków do pól SHP
         env = [(model.edge_L[e.id], model.edge_stop[e.id]) for e in edges]
+    if getattr(model, "edge_shade", None) is not None:   # T5: cień odcinków (w obu porach; season wybiera w GAML)
+        sl = getattr(model, "edge_shade_both", None) or [(s, s) for s in model.edge_shade]
+        base_env = env or [(float(model.p["noise_default_db"]), 0) for _e in edges]
+        env = [t + tuple(sl[e.id]) for t, e in zip(base_env, edges)]
     shp = shp_files("park", roads, polys, env)
     h = hashlib.sha256(gaml.encode() + b"".join(shp[k] for k in sorted(shp))).hexdigest()[:8]
     base = "park_" + h
