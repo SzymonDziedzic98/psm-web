@@ -1,9 +1,10 @@
 """Przeszkody widoku z LiDAR GUGiK dla parków PSM (wariant danych; decyzja S 14.12.2026: C-b b).
 
 Dla każdego parku z web/parki/park_<park>.geojson:
-- maska 1 m: komórka z >= VEG_MIN odbiciami roślinności (klasy 3–5) na wysokości 1,2–2,5 m nad gruntem
-  (krzew wyższy niż ok. 1,2 m może ukryć człowieka; reguła zarządców parku w Oslo, Evensen i in. 2021)
-  albo z budynkiem (klasa 6, > 1 m); maski npz z laz_maska.py (pole veg_hi), nalot 13.08.2025,
+- maska 1 m: komórka, w której roślinność (klasy 3–5) zasłania cały słup od ziemi do 1,2 m, tzn. ma >= COL_MIN
+  odbić w każdym z przedziałów 0,2–0,6, 0,6–0,9 i 0,9–1,5 m nad gruntem (decyzja S 14.12: przeszkoda musi
+  zasłaniać od 0 do 1,2 m; korony drzew bez podszytu się nie liczą; próg 1,2 m: Evensen i in. 2021),
+  albo z budynkiem (klasa 6, > 1 m); maski npz z laz_maska.py (pole col), nalot 13.08.2025,
 - komórki w odległości < CLEAR_M od osi ścieżek usunięte (ścieżka pozostaje przejezdna i widoczna),
 - komórki poza granicą parku (+ BUF_M) usunięte,
 - wektoryzacja: sklejone komórki -> wielokąty, uproszczenie SIMPLIFY_M, odrzucone mniejsze niż MIN_AREA_M2,\n  wielokąty z otworami pocięte na części bez otworów (PSM czyta tylko pierścień zewnętrzny).
@@ -24,7 +25,7 @@ from shapely.ops import transform, unary_union
 
 PARKS = ["staszica", "poludniowy", "grabiszynski", "zachodni", "szczytnicki"]
 HERE = os.path.dirname(os.path.abspath(__file__))
-VEG_MIN = 2           # odbić w komórce 1 m² [założenie, jak w R4 SIPD]
+COL_MIN = 1           # odbić w każdym przedziale słupa 0–1,2 m [założenie]
 CLEAR_M = 1.0         # m od osi ścieżki bez przeszkód
 BUF_M = 2.0           # m poza granicą parku
 SIMPLIFY_M = 0.5
@@ -35,21 +36,21 @@ BWD = Transformer.from_crs(2177, 4326, always_xy=True).transform
 
 def load_mask(npz_dir, x0, y0, x1, y1):
     nx, ny = int(x1 - x0), int(y1 - y0)
-    veg = np.zeros((ny, nx), np.int32)
+    veg = np.zeros((ny, nx), bool)
     bud = np.zeros((ny, nx), bool)
     for f in sorted(glob.glob(os.path.join(npz_dir, "*.npz"))):
         d = np.load(f)
         tx0, ty0 = float(d["x0"]), float(d["y0"])
-        v, b = d["veg_hi"], d["bud"]
+        v, b = (d["col"] >= COL_MIN).all(axis=0), d["bud"]
         h, w = v.shape
         ax0, ay0, ax1, ay1 = max(x0, tx0), max(y0, ty0), min(x1, tx0 + w), min(y1, ty0 + h)
         if ax0 >= ax1 or ay0 >= ay1:
             continue
         sx, sy = slice(int(ax0 - x0), int(ax1 - x0)), slice(int(ay0 - y0), int(ay1 - y0))
         tx, ty = slice(int(ax0 - tx0), int(ax1 - tx0)), slice(int(ay0 - ty0), int(ay1 - ty0))
-        veg[sy, sx] = np.maximum(veg[sy, sx], v[ty, tx])
+        veg[sy, sx] |= v[ty, tx]
         bud[sy, sx] |= b[ty, tx]
-    return (veg >= VEG_MIN) | bud
+    return veg | bud
 
 
 def no_holes(g, tile=16.0):
@@ -116,7 +117,7 @@ def main(a):
     for p in a[2:] or PARKS:
         summ[p] = run_park(p, npz_dir, out_dir)
         print(p, summ[p], flush=True)
-    summ["parametry"] = dict(pas_m=[1.2, 2.5], VEG_MIN=VEG_MIN, CLEAR_M=CLEAR_M, BUF_M=BUF_M,
+    summ["parametry"] = dict(slup_m=[[0.2, 0.6], [0.6, 0.9], [0.9, 1.5]], COL_MIN=COL_MIN, CLEAR_M=CLEAR_M, BUF_M=BUF_M,
                              SIMPLIFY_M=SIMPLIFY_M, MIN_AREA_M2=MIN_AREA_M2)
     json.dump(summ, open(os.path.join(out_dir, "przeszkody_lidar_podsumowanie.json"), "w"), indent=1,
               ensure_ascii=False)

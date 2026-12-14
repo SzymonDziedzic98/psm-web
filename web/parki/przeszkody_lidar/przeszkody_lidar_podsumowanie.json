@@ -1,45 +1,55 @@
 {
  "staszica": {
   "przeszkody_osm": 5,
-  "przeszkody_lidar": 1019,
-  "pow_lidar_m2": 10686,
-  "udzial_parku": 0.2449,
+  "przeszkody_lidar": 387,
+  "pow_lidar_m2": 1873,
+  "udzial_parku": 0.0429,
   "pow_parku_m2": 43637
  },
  "poludniowy": {
   "przeszkody_osm": 11,
-  "przeszkody_lidar": 3251,
-  "pow_lidar_m2": 28860,
-  "udzial_parku": 0.1249,
+  "przeszkody_lidar": 1529,
+  "pow_lidar_m2": 8253,
+  "udzial_parku": 0.0357,
   "pow_parku_m2": 231152
  },
  "grabiszynski": {
   "przeszkody_osm": 21,
-  "przeszkody_lidar": 9217,
-  "pow_lidar_m2": 78611,
-  "udzial_parku": 0.1749,
+  "przeszkody_lidar": 3365,
+  "pow_lidar_m2": 15979,
+  "udzial_parku": 0.0356,
   "pow_parku_m2": 449404
  },
  "zachodni": {
   "przeszkody_osm": 13,
-  "przeszkody_lidar": 7490,
-  "pow_lidar_m2": 50367,
-  "udzial_parku": 0.0696,
+  "przeszkody_lidar": 1606,
+  "pow_lidar_m2": 8137,
+  "udzial_parku": 0.0113,
   "pow_parku_m2": 723234
  },
  "szczytnicki": {
   "przeszkody_osm": 91,
-  "przeszkody_lidar": 14500,
-  "pow_lidar_m2": 124045,
-  "udzial_parku": 0.1365,
+  "przeszkody_lidar": 4766,
+  "pow_lidar_m2": 25511,
+  "udzial_parku": 0.0281,
   "pow_parku_m2": 908570
  },
  "parametry": {
-  "pas_m": [
-   1.2,
-   2.5
+  "slup_m": [
+   [
+    0.2,
+    0.6
+   ],
+   [
+    0.6,
+    0.9
+   ],
+   [
+    0.9,
+    1.5
+   ]
   ],
-  "VEG_MIN": 2,
+  "COL_MIN": 1,
   "CLEAR_M": 1.0,
   "BUF_M": 2.0,
   "SIMPLIFY_M": 0.5,

@@ -43,7 +43,13 @@ for r in rows:
     hi = vc & (hgt >= 1.2) & (hgt <= 2.5)                  # pas od 1,2 m (reguła z Oslo, decyzja C-b b)
     veg_hi = np.zeros((ny, nx), np.uint16); np.add.at(veg_hi, (iy[hi], ix[hi]), 1)
     bud = np.zeros((ny, nx), bool); bud[iy[(cls == 6) & (hgt > 1.0)], ix[(cls == 6) & (hgt > 1.0)]] = True
-    np.savez_compressed(out, x0=x0, y0=y0, veg=veg, veg_hi=veg_hi, bud=bud, crs=str(las.header.parse_crs()))
+    # słup roślinności od ziemi do 1,2 m (decyzja S 14.12): liczby odbić w przedziałach 0,2–0,6, 0,6–0,9, 0,9–1,5 m
+    col = []
+    for lo, up in ((0.2, 0.6), (0.6, 0.9), (0.9, 1.5)):
+        sel = vc & (hgt >= lo) & (hgt < up)
+        a_ = np.zeros((ny, nx), np.uint16); np.add.at(a_, (iy[sel], ix[sel]), 1)
+        col.append(a_)
+    np.savez_compressed(out, x0=x0, y0=y0, veg=veg, veg_hi=veg_hi, col=np.stack(col), bud=bud, crs=str(las.header.parse_crs()))
     os.remove(f)
     print(r["park"], r["arkusz"], nx, ny, flush=True)
 print("KONIEC", flush=True)
