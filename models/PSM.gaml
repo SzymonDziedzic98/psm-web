@@ -71,6 +71,27 @@ global {
 	float bot_bike_speed_kmh <- 16.0;
 	float bot_bike_speed_sd <- 1.0;    // m/s
 	bool bike_paths_only <- false;     // rowerzyści tylko na odcinkach z atrybutem bicycle = yes/designated
+	// Grupy botów i dzieci (gałąź feature/grupy-dzieci; domyślnie wyłączone; jak _setup_bot_groups w porcie):
+	// piesi (walk, older) w jednostkach 1–5 osób; lider idzie jak dotąd, reszta w jego miejscu (przy path_space
+	// poza siłą społeczną); dzieci-boty ponad bot_nb; każdy bot grupy to osobny bodziec
+	bool bot_group_on <- false;
+	// udział jednostek 1..5 osób (12.12, sekcja C3): Pérez-Tejera i in. 2018, Whyte 1980, Moussaïd i in. 2010;
+	// poprzedni wektor "0.34,0.30,0.18,0.12,0.06" jako wariant wrażliwości
+	string bot_group_shares <- "0.45,0.35,0.10,0.06,0.04";
+	float bot_group_speed_penalty <- 0.03;   // prędkość grupy = najwolniejszy × (1 - kara × (n - 1)) (Moussaïd 2010)
+	float bot_child_share <- 0.4;            // udział grup 2+ z dzieckiem [założenie]
+	float bot_child_speed_factor <- 0.8;     // mnożnik prędkości dziecka (Rygelová 2023)
+	float child_zone_factor <- 1.0;          // strefy Halla wobec dziecka × czynnik (przed phantomem)
+	// płeć (jak _setup_sex w porcie; domyślnie wyłączona = wynik jak dotąd; decyzje P-a..P-g = a, 2.12.2026)
+	bool sex_on <- false;
+	float bot_female_share <- 0.5;           // udział kobiet wśród botów [założenie]
+	float male_zone_factor <- 1.2;           // odległość do bota-mężczyzny / czynnik (Ruggiero 2021, Iachini 2014)
+	string phantom_sex <- "F";               // płeć phantoma: F / M
+	float phantom_female_zone_factor <- 1.03;   // phantom-kobieta: strefy × (Sorokowska 2017; czułość 1,6)
+	float phantom_female_cortisol_gain <- 1.0;  // phantom-kobieta: przyrost kortyzolu × (czułość 1,2; Grillon 2008)
+	float dark_female_factor <- 1.0;         // phantom-kobieta, bot w ciemności: strefy × (czułość 1,3) [założenie]
+	float speed_factor_female <- 0.95;       // prędkość kobiet × (Bohannon, Andrews 2011)
+	float speed_factor_female_older <- 0.90; // boty older-kobiety ×
 	graph bike_network;
 	list<road> bike_roads <- [];
 	// Z4, Z4b: stożek widzenia i strefy za plecami
@@ -93,7 +114,10 @@ global {
 	bool dark_on <- false;
 	string lamps_file <- "";           // SHP z punktami lamp; puste = brak lamp (przy dark_on: pełna ciemność)
 	float lamp_radius <- 10.0;
-	float dark_detect_m <- 5.0;
+	float dark_detect_m <- 9.0;   // mediana fiksacji po zmroku 8,9 m (Fotios, Yang i Uttley 2015, s. 557); wrażliwość 5–10
+	// T-g (UF7): cel ruchu na odcinku z p ∝ długości (wariant wrażliwości); false = one_of(road) jak dotąd
+	bool target_by_length <- false;
+	list<float> road_len_w <- [];
 	// Z6: sezon
 	string season <- "summer";         // "winter": przeszkody z leaf_cycle = deciduous znikają
 	float bush_evergreen_share <- 1.0; // zimą: udział zostających przeszkód bez leaf_cycle
@@ -165,7 +189,241 @@ global {
 	int phantom_nb <- 1;
 	int bot_nb <- 80;
 
+	// >>> MODUŁ 5c, decyzja W-k a (S, 4.12.2026): liczba botów z wzoru odwiedzin SIPD (jak visit_counts w porcie) <<<
+	// s_g = min(1, share × S(m) × H_g(h) × G_g(dzień, h) × W_g(Ta) × W_stay,g(Ta) × D_g(h)); bot_nb = pula × s
+	// "fixed" = bot_nb jak dotąd (domyślnie)
+	string bot_count_mode <- "fixed";       // "fixed" | "visit" | "population"
+	// population (uwaga S 4.12): obecni = Σ_g mieszkańcy_g × visit_catchment_share × p_dnia,g × S(m)/średnia S
+	// × F_g(h) / Σ_okna F_g × pobyt [h]; F = H × G × D; boty 1:1 (stres zależy od rzeczywistej gęstości)
+	int visit_population <- 0;              // < 65 lat w izochronie 1200 m (0 = z visit_park)
+	int visit_population_older <- 0;        // 65+ w izochronie 900 m (spis 2021)
+	float visit_catchment_share <- -1.0;    // udział mieszkańców chodzących do tego parku (model Huffa); −1 = wg visit_park, bez parku 1
+	// W-t a (S 4.12): udział Huffa wg parku (< 65 w 1200 m, 65+ w 900 m; pula_odwiedzajacych/huff_udzialy.py)
+	map<string, list<float>> visit_catchment_park <- ["staszica"::[0.326, 0.507], "poludniowy"::[0.488, 0.706],
+		"grabiszynski"::[0.660, 0.740], "szczytnicki"::[0.730, 0.801], "zachodni"::[0.657, 0.705]];
+	float visit_rate_day_regular <- 0.135;  // GUS BCL 2023
+	float visit_rate_day_older <- 0.254;
+	float visit_stay_min <- 60.0;           // średni pobyt w parku (min): Ma, Brindley i Lange 2024; wrażliwość 30–90
+	map<string, list<int>> visit_pop_park <- ["staszica"::[27415, 3716], "poludniowy"::[23056, 4483],
+		"grabiszynski"::[14836, 2899], "szczytnicki"::[22063, 4827], "zachodni"::[24459, 6813]];
+	int visit_pool <- 400;
+	float visit_present_share <- 0.25;
+	float visit_hour <- 10.0;
+	int visit_month <- 7;
+	int visit_weekday <- 2;                 // 0 = poniedziałek; 5, 6 = wolne
+	float visit_older_pool_share <- 0.2;
+	string visit_park <- "";                // W-r: staszica / poludniowy / grabiszynski / szczytnicki / zachodni
+	list<float> visit_month_factors <- [0.4, 0.45, 0.7, 0.95, 1.05, 1.0, 1.0, 1.0, 0.9, 0.75, 0.5, 0.4];
+	list<float> visit_hour_factors <- [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.2, 0.4, 0.6, 0.8, 1.0, 0.9,
+		0.7, 0.7, 0.8, 0.9, 1.0, 1.0, 0.9, 0.7, 0.5, 0.3, 0.1, 0.0];
+	list<float> visit_hour_factors_older <- [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.3, 0.6, 0.9, 1.0, 1.0, 0.9,
+		0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0];
+	bool visit_avail_on <- true;
+	list<float> visit_avail_adult_workday <- [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.4, 0.4, 0.4, 0.4,
+		0.4, 0.4, 0.4, 0.4, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];   // GUS BCL 2023, tabl. 2: ≈ 0,42 (jak SIPD)
+	float visit_t_air <- -999.0;            // −999 = bez pogody (w porcie None)
+	float visit_t_typ <- -999.0;
+	float visit_cold_slope <- 0.016;
+	float visit_heat_t <- 25.0;
+	float visit_heat_slope <- 0.03;
+	float visit_heat_slope_older <- 0.06;
+	bool visit_stay_heat_on <- true;
+	float visit_stay_heat_slope <- 0.03;
+	float visit_stay_heat_slope_older <- 0.06;
+	bool visit_dark_on <- false;
+	float visit_dark_d <- 0.62;
+	// Moduł 9 (decyzje H, P, R wg rekomendacji, S 4.12.2026; jak SIPD feature/srodowisko): hałas, powietrze, atraktory.
+	// Dane: atrybuty odcinków noise_db (LDWN mapy 2022, suma źródeł) i att_stop_n (atraktory ≤ 10 m) w SHP ścieżek.
+	bool noise_on <- false;
+	float noise_default_db <- 50.0;       // odcinek bez wartości (poniżej progu mapy 55 dB)
+	float noise_l0 <- 55.0;               // N1: próg „cichego obszaru” (dB)
+	float noise_beta_path <- 0.05;        // N1: waga trasy × exp(β·max(0, L − L0))
+	bool noise_bots_avoid <- true;        // N1 dla botów (S 6.12: domyślnie tak; false = tylko phantom, wrażliwość)
+	bool noise_recovery_on <- true;       // N2: zanik adrenaliny i kortyzolu × r(L) (Alvarsson i in. 2010)
+	float noise_r_lo <- 50.0;
+	float noise_r_hi <- 80.0;
+	float noise_r_min <- 0.63;
+	bool att_stop_on <- false;            // R3 (tylko wrażliwość): krótki postój przy atraktorze
+	float att_stop_p <- 0.1;              // p postoju na atraktor przy wejściu na odcinek: 1 − (1 − p)^n
+	float att_stop_min_s <- 30.0;
+	float att_stop_max_s <- 60.0;
+	int env_stops <- 0;                   // licznik postojów (metryka)
+	// T5 (R1 przeglądu ABM 7.12; jak SIPD Moduł 4b): koszt trasy w słońcu (Melnikov i in. 2022).
+	// Waga odcinka × (1 + (β − 1) · s), s = 1 − (1 − ρ) · cień (pola SHP shade, shade_leaf przy season = winter).
+	bool route_sun_on <- false;
+	float route_sun_beta <- 1.0;          // β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8
+	float route_sun_tree_rho <- 0.5;      // ρ: odcinek w cieniu drzewa liczy się jak (1 − ρ) słońca (Melnikov i in. 2022)
+	bool route_sun_bots <- true;          // boty też (jak noise_bots_avoid)
+	float path_shade_default <- 0.0;      // cień odcinka bez danych
+	bool visit_air_on <- false;           // A1 (P-a c, tylko wrażliwość): liczba botów × mnożnik powietrza
+	string visit_air_file <- "";          // air_hourly.csv (month, hour, air_mult) z SIPD env_prep.py
+	string visit_air_mode <- "table";     // table = typowy dzień miesiąca; class = cały dzień w klasie visit_air_class
+	int visit_air_class <- 4;             // PIJP 0 bardzo dobry … 5 bardzo zły
+	list<float> visit_air_mullan <- [1.0, 1.0, 0.94, 0.90, 0.78, 0.62];
+
+	// A1: mnożnik powietrza dla godziny i miesiąca scenariusza (1 przy visit_air_on = false)
+	float visit_air {
+		if (!visit_air_on) { return 1.0; }
+		if (visit_air_mode = "class") {
+			if (visit_air_class < 0 or visit_air_class >= length(visit_air_mullan)) { error "visit_air_class: 0–" + (length(visit_air_mullan) - 1); }
+			return visit_air_mullan[visit_air_class];
+		}
+		if (visit_air_mode != "table") { error "visit_air_mode: table / class, nie " + visit_air_mode; }
+		if (visit_air_file = "") { error "visit_air_mode = table wymaga visit_air_file (air_hourly.csv)"; }
+		matrix m <- matrix(csv_file(visit_air_file, ",", true));
+		int h <- int(visit_hour - 24.0 * floor(visit_hour / 24.0));
+		loop i from: 0 to: m.rows - 1 {
+			if (int(m[0, i]) = visit_month and int(m[1, i]) = h) { return float(m[2, i]); }
+		}
+		error visit_air_file + ": brak miesiąca " + visit_month + ", godziny " + h;
+		return 1.0;
+	}
+
+	// N2: mnożnik tempa zaniku stresu przy L dB: 1 do noise_r_lo, liniowo do noise_r_min przy noise_r_hi
+	float noise_r (float L) {
+		float t <- min([1.0, max([0.0, (L - noise_r_lo) / (noise_r_hi - noise_r_lo)])]);
+		return 1.0 - t * (1.0 - noise_r_min);
+	}
+
+	// R3: liczba cykli postoju po wejściu na odcinek e (0 = bez postoju); losuje tylko przy att_n > 0
+	int env_stop_draw (road e) {
+		if (e = nil or e.att_n <= 0) { return 0; }
+		if (flip(1.0 - (1.0 - att_stop_p) ^ e.att_n)) {
+			env_stops <- env_stops + 1;
+			return max([1, int(floor(rnd(att_stop_min_s, att_stop_max_s) / step + 0.5))]);
+		}
+		return 0;
+	}
+
+	// Moduł 9: odczyt noise_db / att_stop_n z SHP i mnożnik wagi N1 (tylko przy włączonym module)
+	action setup_env {
+		if (noise_r_hi <= noise_r_lo or noise_r_min < 0 or noise_r_min > 1) { error "Moduł 9: noise_r_hi > noise_r_lo i 0 <= noise_r_min <= 1"; }
+		if !(att_stop_min_s >= 0 and att_stop_min_s <= att_stop_max_s and att_stop_p >= 0 and att_stop_p <= 1) { error "Moduł 9: 0 <= att_stop_min_s <= att_stop_max_s, att_stop_p w [0, 1]"; }
+		ask road {
+			noise_db <- noise_default_db;
+			string ls <- string(shape get "noise_db");
+			if (ls != nil and ls != "" and ls != "nil") { noise_db <- float(ls); }
+			string ns <- string(shape get "att_stop_n");
+			if (ns != nil and ns != "" and ns != "nil") { att_n <- int(float(ns)); }
+			if (noise_on and noise_beta_path > 0) { noise_w <- exp(noise_beta_path * max([0.0, noise_db - noise_l0])); }
+		}
+	}
+	// T-g: cel ruchu; domyślnie any_location_in(one_of(road)) (to samo losowanie co dotąd)
+	point random_target {
+		if (!target_by_length) { return any_location_in(one_of(road)); }
+		if (empty(road_len_w)) { road_len_w <- list(road) collect each.shape.perimeter; }
+		return any_location_in(list(road)[rnd_choice(road_len_w)]);
+	}
+	// T5: cień odcinka z SHP i mnożnik trasy 1 + (β − 1) · s, składany z hałasem w noise_w (jak _setup_sun)
+	action setup_sun {
+		if (route_sun_beta <= 0 or route_sun_tree_rho < 0 or route_sun_tree_rho > 1) { error "T5: route_sun_beta > 0, route_sun_tree_rho w [0, 1]"; }
+		ask road {
+			shade <- path_shade_default;
+			string ss <- string(shape get (season = "winter" ? "shade_leaf" : "shade"));
+			if (ss = nil or ss = "" or ss = "nil") and season = "winter" { ss <- string(shape get "shade"); }
+			if (ss != nil and ss != "" and ss != "nil") { shade <- float(ss); }
+			if (route_sun_beta != 1.0) {
+				sun_w <- 1.0 + (route_sun_beta - 1.0) * (1.0 - route_sun_tree_rho * shade);   // s = 1 − ρ·cień
+				noise_w <- noise_w * sun_w;
+			}
+		}
+	}
+	map<string, float> visit_older_share_park <- ["staszica"::0.290, "poludniowy"::0.362, "grabiszynski"::0.365,
+		"szczytnicki"::0.378, "zachodni"::0.413];
+	list<list<float>> visit_sun_15 <- [[7.188, 7.825, 16.192, 16.829], [6.54, 7.112, 17.092, 17.665], [5.589, 6.138, 17.912, 18.461],
+		[5.397, 5.98, 19.757, 20.34], [4.366, 5.044, 20.554, 21.232], [3.823, 4.6, 21.13, 21.907],
+		[4.148, 4.884, 21.038, 21.774], [4.999, 5.621, 20.271, 20.892], [5.865, 6.421, 19.153, 19.71],
+		[6.666, 7.222, 18.028, 18.583], [6.517, 7.125, 16.1, 16.707], [7.151, 7.812, 15.753, 16.414]];
+
+	float visit_dark (float t, float d) {
+		list<float> sn <- visit_sun_15[(visit_month - 1) mod 12];
+		if (sn[1] <= t and t <= sn[2]) { return 1.0; }
+		if (sn[2] < t and t < sn[3]) { return 1.0 - (1.0 - d) * (t - sn[2]) / (sn[3] - sn[2]); }
+		if (sn[0] < t and t < sn[1]) { return d + (1.0 - d) * (t - sn[0]) / (sn[1] - sn[0]); }
+		return d;
+	}
+
+	float visit_w (float x, bool older) {
+		float heat <- older ? visit_heat_slope_older : visit_heat_slope;
+		return max([0.05, 1.0 - visit_cold_slope * max([0.0, 20.0 - x])]) * max([0.05, 1.0 - heat * max([0.0, x - visit_heat_t])]);
+	}
+
+	float visit_avail (bool older, int hh) {
+		return (visit_avail_on and (visit_weekday mod 7) < 5 and !older) ? visit_avail_adult_workday[hh] : 1.0;
+	}
+
+	float visit_share (bool older, bool population) {
+		float t <- visit_hour - 24.0 * floor(visit_hour / 24.0);
+		int h <- int(t);
+		list<float> hours <- older ? visit_hour_factors_older : visit_hour_factors;
+		float f <- visit_month_factors[(visit_month - 1) mod 12] * hours[h] * visit_avail(older, h);
+		if (population) {
+			f <- visit_month_factors[(visit_month - 1) mod 12] / (sum(visit_month_factors) / 12.0) * hours[h] * visit_avail(older, h);
+			float den <- 0.0;
+			loop j from: 0 to: 63 {
+				int hj <- int(6.0 + (j + 0.5) / 4.0);
+				den <- den + hours[hj] * visit_avail(older, hj);
+			}
+			den <- den / 4.0;
+			f <- den > 0 ? f / den : 0.0;
+		}
+		if (visit_t_air > -998.0 and visit_t_typ > -998.0) {
+			f <- f * visit_w(visit_t_air, older) / visit_w(visit_t_typ, older);
+			if (visit_stay_heat_on) {
+				float ks <- older ? visit_stay_heat_slope_older : visit_stay_heat_slope;
+				f <- f * max([0.3, 1.0 - ks * max([0.0, visit_t_air - visit_heat_t])]) / max([0.3, 1.0 - ks * max([0.0, visit_t_typ - visit_heat_t])]);
+			}
+		}
+		if (visit_dark_on) {
+			float a <- 0.0; float b <- 0.0;
+			loop j from: 0 to: 63 {
+				float x <- 6.0 + (j + 0.5) / 4.0;
+				a <- a + hours[int(x)] * visit_avail(older, int(x));
+				b <- b + hours[int(x)] * visit_avail(older, int(x)) * visit_dark(x, visit_dark_d);
+			}
+			f <- f * visit_dark(t, visit_dark_d) * (b > 0 ? a / b : 1.0);
+		}
+		f <- f * visit_air();                   // Moduł 9, A1: powietrze (1 przy visit_air_on = false)
+		if (population) { return f * visit_stay_min / 60.0; }
+		return min([1.0, visit_present_share * f]);
+	}
+
+	action visit_bot_count {
+		if !(bot_count_mode in ["fixed", "visit", "population"]) { error "bot_count_mode: fixed / visit / population, nie " + bot_count_mode; }
+		loop v over: [visit_rate_day_regular, visit_rate_day_older] {
+			if (v < 0 or v > 1) { error "visit_rate_day_* w [0, 1]: " + v; }
+		}
+		if !(visit_catchment_share = -1.0 or (visit_catchment_share >= 0 and visit_catchment_share <= 1)) { error "visit_catchment_share: −1 albo [0, 1]"; }
+		if (visit_stay_min <= 0 or visit_population < 0 or visit_population_older < 0) { error "visit_stay_min > 0, visit_population(_older) >= 0"; }
+		if (length(visit_month_factors) != 12 or length(visit_hour_factors) != 24 or length(visit_hour_factors_older) != 24
+			or length(visit_avail_adult_workday) != 24) { error "visit_*: tabele 12 miesięcy i 24 godzin"; }
+		if !(visit_present_share > 0 and visit_present_share <= 1) or visit_pool < 0 { error "visit_present_share w (0, 1], visit_pool >= 0"; }
+		if !(visit_dark_d > 0 and visit_dark_d <= 1) { error "visit_dark_d w (0, 1]"; }
+		string pk <- lower_case(visit_park);
+		if (pk != "" and !(visit_older_share_park contains_key pk)) { error "visit_park: staszica / poludniowy / grabiszynski / szczytnicki / zachodni, nie " + visit_park; }
+		float old_sh <- pk != "" ? visit_older_share_park[pk] : visit_older_pool_share;
+		int n_old <- 0; int n_reg <- 0;
+		if (bot_count_mode = "population") {
+			int pop <- visit_population; int pop_old <- visit_population_older;
+			if (pk != "" and pop = 0 and pop_old = 0) { pop <- visit_pop_park[pk][0]; pop_old <- visit_pop_park[pk][1]; }
+			float c <- visit_catchment_share; float c_old <- visit_catchment_share;
+			if (c < 0) {                         // W-t a: udział Huffa wg parku
+				c <- pk != "" ? visit_catchment_park[pk][0] : 1.0;
+				c_old <- pk != "" ? visit_catchment_park[pk][1] : 1.0;
+			}
+			n_reg <- int(floor(pop * c * visit_rate_day_regular * visit_share(false, true) + 0.5));
+			n_old <- int(floor(pop_old * c_old * visit_rate_day_older * visit_share(true, true) + 0.5));
+		} else {
+			n_old <- int(floor(visit_pool * old_sh * visit_share(true, false) + 0.5));
+			n_reg <- int(floor(visit_pool * (1.0 - old_sh) * visit_share(false, false) + 0.5));
+		}
+		bot_nb <- n_reg + n_old;
+		if (bot_nb > 0) { bot_older_share <- min([1.0 - bot_run_share - bot_bike_share, n_old / bot_nb]); }
+		write "W-k: boty " + bot_nb + " (zwykli " + n_reg + ", starsi " + n_old + ")";
+	}
+
     init {
+    	if (bot_count_mode != "fixed") { do visit_bot_count(); }
     	if (season = "winter") {
     		// Z6: zimą krzewy liściaste nie zasłaniają (atrybut leaf_cycle w SHP przeszkód, jak w OSM)
     		create obstacle from: shape_file_obstacles with: [leaf::string(read("leaf_cycle"))];
@@ -188,6 +446,8 @@ global {
         		if (ws != nil and ws != "" and ws != "nil") { width_m <- float(ws); }
         	}
         }
+        if (noise_on or att_stop_on) { do setup_env; }   // Moduł 9 (bez losowania)
+        if (route_sun_on) { do setup_sun; }              // T5 (bez losowania)
         create bot number: bot_nb {
         	speed <- bot_speed_kmh #km/#h + gauss(0, bot_speed_sd);
 			location <- any_location_in( one_of(road) );
@@ -226,6 +486,8 @@ global {
 				}
 			}
 		}
+		// płeć (po typach botów, przed przestrzenią ścieżki i grupami)
+		if (sex_on) { do setup_sex; }
 		// Z14: wolna przestrzeń odcinków (bufor o połowę szerokości), sąsiedztwo, parametry skilla pedestrian
 		if (path_space) {
 			ask road {
@@ -247,6 +509,8 @@ global {
 				placed << location;
 			}
 		}
+		// grupy botów i dzieci (po przestrzeni ścieżki: członkowie poza walkers)
+		if (bot_group_on) { do setup_bot_groups; }
 		// Z4c: losowa faza rozglądania się (losowanie tylko przy scan_amp_deg > 0)
 		if (scan_amp_deg > 0.0) {
 			ask phantom { scan_phase <- rnd(360.0); }
@@ -260,18 +524,97 @@ global {
 		// weights: dla każdej krawędzi (road) waga = długość * (1 + aversion_strength * fear_memory).
 		// Przy fear_memory = 0 wszędzie -> waga = długość -> identyczny routing jak w oryginale.
 		bot_network <- as_edge_graph(road);
+		bool bot_n <- noise_on and noise_beta_path > 0 and noise_bots_avoid;
+		bool bot_s <- route_sun_on and route_sun_beta != 1.0 and route_sun_bots;
+		if (bot_n or bot_s) {   // Moduł 9, N1 i T5: boty na grafie długość × hałas × słońce
+			bot_network <- as_edge_graph(road) with_weights (road as_map (each::(each.shape.perimeter
+				* (bot_n ? each.noise_w / each.sun_w : 1.0) * (bot_s ? each.sun_w : 1.0))));
+		}
 		length_weights <- road as_map (each::each.shape.perimeter);
 		do rebuild_graph;
 		// <<< FEEDBACK
     }
 
+	// płeć: boty i phantom (jak _setup_sex w porcie; GAML: wspólny generator, porównanie statystyczne)
+	action setup_sex {
+		if (bot_female_share < 0 or bot_female_share > 1) { error "bot_female_share w [0, 1]"; }
+		if (min([male_zone_factor, phantom_female_zone_factor, phantom_female_cortisol_gain, dark_female_factor,
+				speed_factor_female, speed_factor_female_older]) <= 0) { error "czynniki płci > 0"; }
+		if (!(phantom_sex in ["F", "M"])) { error "phantom_sex: F albo M"; }
+		ask bot {
+			sex <- flip(bot_female_share) ? "F" : "M";
+			if (sex = "M") { zf <- male_zone_factor; }
+			else if (kind = "walk") { speed <- speed * speed_factor_female; }
+			else if (kind = "older") { speed <- speed * speed_factor_female_older; }
+		}
+		ask phantom {
+			sex <- phantom_sex;
+			if (sex = "F") {
+				speed <- speed * speed_factor_female;
+				zself <- phantom_female_zone_factor;
+				cgain <- phantom_female_cortisol_gain;
+				dark_f <- dark_female_factor;
+			}
+		}
+	}
+
+	// grupy: podział pieszych botów na jednostki (jak _setup_bot_groups w porcie)
+	action setup_bot_groups {
+		list<float> sh <- (bot_group_shares split_with ",;") collect float(each);
+		if (empty(sh) or !empty(sh where (each < 0)) or sum(sh) <= 0) { error "bot_group_shares: nieujemne udziały o dodatniej sumie"; }
+		float tot <- sum(sh);
+		sh <- sh collect (each / tot);
+		list<bot> pool <- shuffle(bot where (each.kind = "walk" or each.kind = "older"));
+		int i <- 0;
+		loop while: i < length(pool) {
+			float u <- rnd(1.0);
+			int k <- length(sh);
+			float acc <- 0.0;
+			bool found <- false;
+			loop j from: 0 to: length(sh) - 1 {
+				if (!found) {
+					acc <- acc + sh[j];
+					if (u < acc) { k <- j + 1; found <- true; }
+				}
+			}
+			int nchild <- 0;
+			if (k >= 2 and flip(bot_child_share)) { nchild <- (k = 2) ? 1 : rnd(1, 2); }
+			int na <- min([k - nchild, length(pool) - i]);
+			list<bot> adults <- copy_between(pool, i, i + na);
+			i <- i + na;
+			if (length(adults) + nchild >= 2) {
+				bot lead <- adults[0];
+				list<bot> kids <- [];
+				if (nchild > 0) {
+					create bot number: nchild returns: made {
+						kind <- "child";
+						zf <- child_zone_factor;
+						speed <- max([0.0, (bot_speed_kmh #km/#h + gauss(0, bot_speed_sd)) * bot_child_speed_factor]);
+						shape <- triangle(5);
+					}
+					kids <- made;
+				}
+				int n <- length(adults) + nchild;
+				float slow <- min((adults collect each.speed) + (kids collect each.speed));
+				ask lead {
+					speed <- slow * max([0.05, 1.0 - bot_group_speed_penalty * (n - 1)]);
+					followers <- copy_between(adults, 1, length(adults)) + kids;
+					loop f over: followers {
+						ask f { lead_bot <- myself; location <- myself.location; heading <- myself.heading; target <- myself.target; }
+					}
+				}
+			}
+		}
+		if (path_space) { walkers <- walkers where (bot(each) = nil or bot(each).lead_bot = nil); }
+	}
+
 	// >>> FEEDBACK: przebudowa ważonego grafu <<<
 	action rebuild_graph {
-		map<road, float> weights <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * each.fear_memory)));
+		map<road, float> weights <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * each.fear_memory) * each.noise_w));
 		road_network <- as_edge_graph(road) with_weights weights;
 		if (individual_fear) {
 			ask phantom {
-				map<road, float> w <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * ((my_fear contains_key each) ? my_fear[each] : 0.0))));
+				map<road, float> w <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * ((my_fear contains_key each) ? my_fear[each] : 0.0)) * each.noise_w));
 				my_network <- as_edge_graph(road) with_weights w;
 			}
 		}
@@ -316,7 +659,11 @@ species obstacle {
 
 species bot skills: [pedestrian] {
 	point target;
-	string kind <- "walk";   // Z3b, Z12: walk / older / run / bike
+	string kind <- "walk";   // Z3b, Z12: walk / older / run / bike; grupy: child
+	bot lead_bot <- nil;     // grupy: lider, z którym bot idzie
+	list<bot> followers <- [];   // grupy: członkowie i dzieci lidera
+	float zf <- 1.0;         // grupy: mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor; płeć: male_zone_factor)
+	string sex <- "";        // płeć: F / M ("" = wyłączona albo dziecko)
 
 	// Z14: start w losowym miejscu przekroju ścieżki (do 20 prób bez nakładania), ciało = punkt, parametry SFM
 	action setup_space(list<point> placed) {
@@ -345,33 +692,58 @@ species bot skills: [pedestrian] {
 		obstacle_species <- [];
 	}
 
-	reflex normal_move {
-		bool on_bike_net <- (kind = "bike") and (bike_network != nil);
+	// Moduł 9, R3: przy wejściu na nowy odcinek losuj postój przy atraktorze (jak env_stop_check w porcie)
+	int stop_left <- 0;
+	road stop_edge <- nil;
+	action env_stop_check {
+		road e <- nil;
 		if (path_space) {
-			point start <- location;
-			if (final_waypoint = nil) {
-				target <- on_bike_net ? any_location_in(one_of(bike_roads)) : any_location_in(one_of(road));
-				do compute_virtual_path pedestrian_graph: (on_bike_net ? bike_network : (bots_plain_graph ? bot_network : road_network)) target: target;
-			}
-			do walk;
-			if (hard_core) {
-				road r <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : (road closest_to self);
-				location <- world.core_fix(self, start, r);
-			}
-			if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+			e <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : nil;
+		} else if (current_edge != nil) {
+			e <- road(current_edge);
+			if (e = nil) { e <- road closest_to self; }
+		}
+		if (e != stop_edge) {
+			stop_edge <- e;
+			stop_left <- world.env_stop_draw(e);
+		}
+	}
+
+	reflex normal_move when: lead_bot = nil {   // grupy: członek idzie w miejscu lidera (ustawia go lider)
+		if (att_stop_on and stop_left > 0) {   // Moduł 9, R3: postój przy atraktorze
+			stop_left <- stop_left - 1;
 		} else {
-			if ((target distance_to location)<1) {
-				target <- on_bike_net ? any_location_in(one_of(bike_roads)) : any_location_in(one_of(road));
-			}
-			else {
-				if (on_bike_net) {
-					do goto target: target on: bike_network;
-				} else if (move_by_length) {
-					do goto target: target on: (bots_plain_graph ? bot_network : road_network) move_weights: length_weights;
-				} else {
-					do goto target: target on: (bots_plain_graph ? bot_network : road_network);
+			bool on_bike_net <- (kind = "bike") and (bike_network != nil);
+			if (path_space) {
+				point start <- location;
+				if (final_waypoint = nil) {
+					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : world.random_target();
+					do compute_virtual_path pedestrian_graph: (on_bike_net ? bike_network : (bots_plain_graph ? bot_network : road_network)) target: target;
+				}
+				do walk;
+				if (hard_core) {
+					road r <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : (road closest_to self);
+					location <- world.core_fix(self, start, r);
+				}
+				if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+			} else {
+				if ((target distance_to location)<1) {
+					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : world.random_target();
+				}
+				else {
+					if (on_bike_net) {
+						do goto target: target on: bike_network;
+					} else if (move_by_length) {
+						do goto target: target on: (bots_plain_graph ? bot_network : road_network) move_weights: length_weights;
+					} else {
+						do goto target: target on: (bots_plain_graph ? bot_network : road_network);
+					}
 				}
 			}
+			if (att_stop_on) { do env_stop_check; }
+		}
+		loop f over: followers {               // grupy: członkowie w miejscu lidera
+			ask f { location <- myself.location; heading <- myself.heading; target <- myself.target; }
 		}
 	}
 
@@ -408,6 +780,10 @@ species phantom skills: [pedestrian] {
 
    list<int> where_are_they <- [];
    list<int> where_were_they <- [];
+   string sex <- "";        // płeć phantoma ("" = wyłączona)
+   float zself <- 1.0;      // płeć: mnożnik stref phantoma
+   float cgain <- 1.0;      // płeć: mnożnik przyrostu kortyzolu
+   float dark_f <- 1.0;     // płeć: mnożnik stref wobec bota w ciemności
 
    geometry public_perception_geometry  update: circle(public, location)  masked_by obstacle;
    geometry social_perception_geometry  update: circle(social, location)  masked_by obstacle;
@@ -444,7 +820,7 @@ species phantom skills: [pedestrian] {
    list<int> mem_cycle <- [];
 
    reflex update_psychophysiology {
-      where_are_they <- bot collect distance_number(each.location);
+      where_are_they <- bot collect ((each.zf * zself = 1.0 and dark_f = 1.0) ? distance_number(each.location) : distance_number_z(each.location, each.zf * zself));
       if (memory_s > 0.0) {
          if (length(mem_level) != length(where_are_they)) {
             mem_level <- list_with(length(where_are_they), 0);
@@ -461,15 +837,25 @@ species phantom skills: [pedestrian] {
          }
       }
 
-      cortisol <- cortisol * cortisol_cooldown;
-      cortisol <- cortisol + 0.2*adrenaline / ((cortisol + 1.0)*(cortisol + 1.0));
+      float cc <- cortisol_cooldown;
+      float ac <- adrenaline_cooldown;
+      if (noise_on and noise_recovery_on) {   // Moduł 9, N2: wolniejszy zanik w hałasie
+         road rn <- road closest_to self;
+         if (rn != nil) {
+            float r <- world.noise_r(rn.noise_db);
+            cc <- 1.0 - (1.0 - cc) * r;
+            ac <- 1.0 - (1.0 - ac) * r;
+         }
+      }
+      cortisol <- cortisol * cc;
+      cortisol <- cortisol + 0.2 * cgain * adrenaline / ((cortisol + 1.0)*(cortisol + 1.0));
 
       vigilance <- required_vigilance();
       if (company_on) {
          vigilance <- vigilance * company_factor();
       }
 
-      adrenaline <- adrenaline * adrenaline_cooldown;
+      adrenaline <- adrenaline * ac;
       adrenaline <- adrenaline + vigilance;
 
       where_were_they <- where_are_they;
@@ -541,6 +927,24 @@ species phantom skills: [pedestrian] {
       return 1.0 - company_strength * x * exp(1.0 - x);
    }
 
+   // grupy: strefa wobec dziecka – widoczność jak dla dorosłego, poziom z odległości / zf (tylko przed phantomem)
+   int distance_number_z(geometry loc, float zfac) {
+      int z <- distance_number(loc);
+      if (z = 0) { return 0; }
+      float d <- location distance_to loc;
+      if (fov_deg < 360.0 and d > 0.0) {
+         float off <- (self towards loc) - look;
+         off <- abs(off - 360.0 * floor((off + 180.0) / 360.0));
+         if (off > fov_deg / 2.0) { return z; }
+      }
+      d <- d / zfac;
+      if (dark_f != 1.0 and dark_on) {          // płeć: phantom-kobieta wobec bota poza kręgiem lampy
+         lamp l <- lamp closest_to loc;
+         if (l = nil or (l distance_to loc) > lamp_radius) { d <- d / dark_f; }
+      }
+      return (d <= intimate) ? 4 : ((d <= personal) ? 3 : ((d <= social) ? 2 : ((d <= public) ? 1 : 0)));
+   }
+
    float required_vigilance {
       if (length(where_were_they) = 0) {
          return 0.0;
@@ -586,33 +990,55 @@ species phantom skills: [pedestrian] {
 		obstacle_species <- [];
 	}
 
-	reflex normal_move {
+	// Moduł 9, R3: przy wejściu na nowy odcinek losuj postój przy atraktorze (jak env_stop_check w porcie)
+	int stop_left <- 0;
+	road stop_edge <- nil;
+	action env_stop_check {
+		road e <- nil;
 		if (path_space) {
-			// ten sam cel; trasa przeliczana po każdej przebudowie wag strachu (co reweight_every cykli)
-			point start <- location;
-			if (final_waypoint = nil) {
-				target <- any_location_in(one_of(road));
-				do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
-			} else if ((cycle mod reweight_every) = 0) {
-				do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
-			}
-			do walk;
-			if (hard_core) {
-				road r <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : (road closest_to self);
-				location <- world.core_fix(self, start, r);
-			}
-			if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+			e <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : nil;
+		} else if (current_edge != nil) {
+			e <- road(current_edge);
+			if (e = nil) { e <- road closest_to self; }
+		}
+		if (e != stop_edge) {
+			stop_edge <- e;
+			stop_left <- world.env_stop_draw(e);
+		}
+	}
+
+	reflex normal_move {
+		if (att_stop_on and stop_left > 0) {   // Moduł 9, R3: postój przy atraktorze
+			stop_left <- stop_left - 1;
 		} else {
-			if ((target distance_to location)<1) {
-				target <- any_location_in(one_of(road));
-			}
-			else {
-				if (move_by_length) {
-					do goto target: target on: (individual_fear ? my_network : road_network) move_weights: length_weights;
-				} else {
-					do goto target: target on: (individual_fear ? my_network : road_network);
+			if (path_space) {
+				// ten sam cel; trasa przeliczana po każdej przebudowie wag strachu (co reweight_every cykli)
+				point start <- location;
+				if (final_waypoint = nil) {
+					target <- world.random_target();
+					do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
+				} else if ((cycle mod reweight_every) = 0) {
+					do compute_virtual_path pedestrian_graph: (individual_fear ? my_network : road_network) target: target;
+				}
+				do walk;
+				if (hard_core) {
+					road r <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : (road closest_to self);
+					location <- world.core_fix(self, start, r);
+				}
+				if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+			} else {
+				if ((target distance_to location)<1) {
+					target <- world.random_target();
+				}
+				else {
+					if (move_by_length) {
+						do goto target: target on: (individual_fear ? my_network : road_network) move_weights: length_weights;
+					} else {
+						do goto target: target on: (individual_fear ? my_network : road_network);
+					}
 				}
 			}
+			if (att_stop_on) { do env_stop_check; }
 		}
 	}
 	// <<< FEEDBACK
@@ -634,6 +1060,11 @@ species road skills: [pedestrian_road] {
     string bike_tag <- "";   // Z12: atrybut bicycle (tylko przy bike_paths_only)
     float width_m <- 0.0;    // Z14: atrybut width z SHP (0 = brak, wtedy path_width_m)
     float half_width <- 0.0;
+    float noise_db <- 0.0;   // Moduł 9: LDWN odcinka (dB; ustawiane tylko przy noise_on / att_stop_on)
+    int att_n <- 0;          // Moduł 9, R3: liczba atraktorów przy odcinku
+    float noise_w <- 1.0;    // Moduł 9, N1 (i T5): mnożnik wagi trasy (1 = wyłączony)
+    float shade <- 0.0;      // T5: udział cienia odcinka
+    float sun_w <- 1.0;      // T5: mnożnik słońca (1 = wyłączony)
 
 	// >>> FEEDBACK: pamięć strachu na odcinku <<<
 	float fear_memory <- 0.0;
@@ -684,6 +1115,21 @@ experiment Hall  type: gui {
 	parameter "Prędkość rowerzystów (km/h)" var: bot_bike_speed_kmh category: "Typy botów";
 	parameter "Odch. std. rowerzystów (m/s)" var: bot_bike_speed_sd category: "Typy botów";
 	parameter "Rowerzyści tylko na drogach rowerowych" var: bike_paths_only category: "Typy botów";
+	parameter "Grupy botów i dzieci" var: bot_group_on category: "Grupy i dzieci";
+	parameter "Udział jednostek 1–5 osób" var: bot_group_shares category: "Grupy i dzieci";
+	parameter "Spadek prędkości na osobę w grupie" var: bot_group_speed_penalty category: "Grupy i dzieci";
+	parameter "Udział grup z dzieckiem (wśród 2+)" var: bot_child_share category: "Grupy i dzieci";
+	parameter "Mnożnik prędkości dziecka" var: bot_child_speed_factor category: "Grupy i dzieci";
+	parameter "Strefy wobec dziecka × czynnik" var: child_zone_factor category: "Grupy i dzieci";
+	parameter "Płeć botów i phantoma" var: sex_on category: "Płeć";
+	parameter "Udział kobiet wśród botów" var: bot_female_share min: 0.0 max: 1.0 category: "Płeć";
+	parameter "Strefy wobec mężczyzny × czynnik" var: male_zone_factor category: "Płeć";
+	parameter "Płeć phantoma (F / M)" var: phantom_sex among: ["F", "M"] category: "Płeć";
+	parameter "Phantom-kobieta: strefy × czynnik" var: phantom_female_zone_factor category: "Płeć";
+	parameter "Phantom-kobieta: kortyzol × czynnik" var: phantom_female_cortisol_gain category: "Płeć";
+	parameter "Phantom-kobieta: strefy w ciemności × czynnik" var: dark_female_factor category: "Płeć";
+	parameter "Mnożnik prędkości – kobiety" var: speed_factor_female category: "Płeć";
+	parameter "Mnożnik prędkości – starsze kobiety" var: speed_factor_female_older category: "Płeć";
 	parameter "Kąt stożka widzenia (°)" var: fov_deg category: "Percepcja";
 	parameter "Mnożnik stref za plecami" var: rear_factor category: "Percepcja";
 	parameter "Strefy za plecami (od intymnej)" var: rear_zones category: "Percepcja";
@@ -695,10 +1141,47 @@ experiment Hall  type: gui {
 	parameter "Uspokajająca obecność innych" var: company_on category: "Obecność innych";
 	parameter "Maks. zmniejszenie czujności" var: company_strength category: "Obecność innych";
 	parameter "Liczba osób z maks. efektem" var: company_opt category: "Obecność innych";
+	parameter "Liczba botów: fixed / visit / population" var: bot_count_mode among: ["fixed", "visit", "population"] category: "Liczba botów (5c, W-k)";
+	parameter "Mieszkańcy < 65 w 1200 m" var: visit_population category: "Liczba botów (5c, W-k)";
+	parameter "Mieszkańcy 65+ w 900 m" var: visit_population_older category: "Liczba botów (5c, W-k)";
+	parameter "Udział mieszkańców chodzących do tego parku (−1 = Huff wg parku)" var: visit_catchment_share category: "Liczba botów (5c, W-k)";
+	parameter "Spacer na dzień – < 65" var: visit_rate_day_regular category: "Liczba botów (5c, W-k)";
+	parameter "Spacer na dzień – 65+" var: visit_rate_day_older category: "Liczba botów (5c, W-k)";
+	parameter "Średni pobyt w parku (min)" var: visit_stay_min category: "Liczba botów (5c, W-k)";
+	parameter "Pula odwiedzających" var: visit_pool category: "Liczba botów (5c, W-k)";
+	parameter "Udział puli w parku (mnożniki = 1)" var: visit_present_share category: "Liczba botów (5c, W-k)";
+	parameter "Godzina scenariusza" var: visit_hour category: "Liczba botów (5c, W-k)";
+	parameter "Miesiąc" var: visit_month category: "Liczba botów (5c, W-k)";
+	parameter "Dzień tygodnia (0 = pon.)" var: visit_weekday category: "Liczba botów (5c, W-k)";
+	parameter "Park (udział starszych)" var: visit_park category: "Liczba botów (5c, W-k)";
+	parameter "Udział starszych w puli (bez parku)" var: visit_older_pool_share category: "Liczba botów (5c, W-k)";
+	parameter "Ta scenariusza (°C, −999 = bez pogody)" var: visit_t_air category: "Liczba botów (5c, W-k)";
+	parameter "Ta dnia typowego (°C)" var: visit_t_typ category: "Liczba botów (5c, W-k)";
+	parameter "Dostępność w dni robocze" var: visit_avail_on category: "Liczba botów (5c, W-k)";
+	parameter "Upał skraca pobyt" var: visit_stay_heat_on category: "Liczba botów (5c, W-k)";
+	parameter "Ciemność" var: visit_dark_on category: "Liczba botów (5c, W-k)";
+	parameter "Powietrze (wrażliwość)" var: visit_air_on category: "Liczba botów (5c, W-k)";
+	parameter "Plik powietrza (air_hourly.csv)" var: visit_air_file category: "Liczba botów (5c, W-k)";
+	parameter "Powietrze: table / class" var: visit_air_mode among: ["table", "class"] category: "Liczba botów (5c, W-k)";
+	parameter "Klasa PIJP dnia (class)" var: visit_air_class category: "Liczba botów (5c, W-k)";
+	parameter "Hałas (mapa akustyczna 2022)" var: noise_on category: "Hałas i atraktory (Moduł 9)";
+	parameter "Próg hałasu L0 (dB)" var: noise_l0 category: "Hałas i atraktory (Moduł 9)";
+	parameter "β hałasu – trasa" var: noise_beta_path category: "Hałas i atraktory (Moduł 9)";
+	parameter "Boty też omijają hałas" var: noise_bots_avoid category: "Hałas i atraktory (Moduł 9)";
+	parameter "Hałas spowalnia zanik stresu r(L)" var: noise_recovery_on category: "Hałas i atraktory (Moduł 9)";
+	parameter "r przy 80 dB" var: noise_r_min category: "Hałas i atraktory (Moduł 9)";
+	parameter "Krótki postój przy atraktorze" var: att_stop_on category: "Hałas i atraktory (Moduł 9)";
+	parameter "p postoju na atraktor" var: att_stop_p category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: koszt trasy w słońcu" var: route_sun_on category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: β słońca" var: route_sun_beta category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: ρ cienia drzewa" var: route_sun_tree_rho category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: boty też omijają słońce" var: route_sun_bots category: "Hałas i atraktory (Moduł 9)";
+	parameter "T5: cień odcinka bez danych" var: path_shade_default category: "Hałas i atraktory (Moduł 9)";
 	parameter "Ciemność (widać tylko w kręgu lamp)" var: dark_on category: "Ciemność i sezon";
 	parameter "Plik lamp (SHP, punkty)" var: lamps_file category: "Ciemność i sezon";
 	parameter "Promień kręgu lampy (m)" var: lamp_radius category: "Ciemność i sezon";
 	parameter "Wykrycie w ciemności (m)" var: dark_detect_m category: "Ciemność i sezon";
+	parameter "T-g: cel ważony długością odcinka" var: target_by_length category: "Ciemność i sezon";
 	parameter "Sezon" var: season among: ["summer", "winter"] category: "Ciemność i sezon";
 	parameter "Zimą udział zasłaniających (bez leaf_cycle)" var: bush_evergreen_share category: "Ciemność i sezon";
 	parameter "Przestrzeń ścieżki (siła społeczna 2D)" var: path_space category: "Przestrzeń ścieżki";
