@@ -32,6 +32,7 @@ Uruchomienie:
     python psm.py --fetch-osm "Park Staszica" --out ../includes/park_staszica.geojson
 """
 
+import bisect
 import csv
 import heapq
 import io
@@ -117,7 +118,10 @@ DEFAULTS = {
     # przy path_space poza siłą społeczną); dzieci-boty dodawane ponad bot_nb. Każdy bot grupy to osobny bodziec
     # (decyzja G-g a). Źródła: doktorat/profile_agentow/grupy_i_dzieci_propozycja_2026-12-02.md
     "bot_group_on": False,
-    "bot_group_shares": "0.34,0.30,0.18,0.12,0.06",  # udział jednostek o wielkości 1, 2, 3, 4, 5 osób
+    # udział jednostek 1..5 osób (źródła 12.12, sekcja C3): ok. 24% osób samych (Pérez-Tejera i in. 2018, Barcelona: 21%),
+    # dwójki dominują wśród grup (Whyte 1980: 60–71%), jednostki jak Moussaïd i in. 2010 (46/37/10/4/3%);
+    # poprzedni wektor "0.34,0.30,0.18,0.12,0.06" jako wariant wrażliwości (grupy domyślnie wyłączone)
+    "bot_group_shares": "0.45,0.35,0.10,0.06,0.04",
     "bot_group_speed_penalty": 0.03,   # prędkość grupy = najwolniejszy × (1 - kara × (n - 1)) (Moussaïd 2010)
     "bot_child_share": 0.4,        # udział grup 2+ z dzieckiem (1 dziecko w parze, 1–2 w grupie 3+) [założenie]
     "bot_child_speed_factor": 0.8,  # mnożnik prędkości dziecka (6 lat 1,13 m/s, Rygelová 2023)
@@ -166,9 +170,13 @@ DEFAULTS = {
     "waypoint_tolerance": 1.0,     # m, GAMA tolerance_waypoint
     "hard_core": True,             # brak przenikania (dodatek wobec GAMA, ten sam w GAML)
     # Z5: ciemność z lamp
+    # T-g (UF7): cel ruchu = punkt na odcinku z p ∝ długości (wariant wrażliwości); False = każdy odcinek równie
+    # prawdopodobny, jak any_location_in(one_of(road)) w GAMA (dotąd)
+    "target_by_length": False,
     "dark_on": False,              # True: bot poza kręgiem lampy niewidoczny dalej niż dark_detect_m
     "lamp_radius": 10.0,           # m, promień kręgu światła lampy
-    "dark_detect_m": 5.0,          # m, odległość wykrycia osoby w ciemności
+    "dark_detect_m": 9.0,          # m, odległość wykrycia osoby w ciemności: mediana fiksacji na pieszych po zmroku 8,9 m
+                                   # (Fotios, Yang i Uttley 2015, s. 557, tab. 2); wrażliwość 5–10 m (przed 12.12: 5 m)
     # Z6: sezon
     "season": "summer",            # "winter": krzewy liściaste nie zasłaniają
     "bush_evergreen_share": 1.0,   # zimą: udział zasłaniających przeszkód bez właściwości leaf_cycle
@@ -186,7 +194,7 @@ DEFAULTS = {
                                     # (osobno < 65 i 65+, VISIT_CATCHMENT_PARK), a bez parku 1 (bez konkurencji)
     "visit_rate_day_regular": 0.135,  # GUS BCL 2023: na spacerze danego dnia 20–59 lat (12–14%)
     "visit_rate_day_older": 0.254,    # 65+
-    "visit_stay_min": 25.0,        # średni pobyt w parku (min); SIPD bank_mean_stay 1000 × 1,5 s; GUS: cały spacer ok. 83 min
+    "visit_stay_min": 60.0,        # średni pobyt w parku (min): Ma, Brindley i Lange 2024; wrażliwość 30–90 (przed 12.12: 25)
     "visit_pool": 400,             # pula potencjalnych odwiedzających (osoby) [założenie]
     "visit_present_share": 0.25,   # udział puli w parku przy wszystkich mnożnikach = 1 (SIPD bank_present_share)
     "visit_hour": 10.0,            # godzina scenariusza (czas lokalny)
@@ -199,8 +207,8 @@ DEFAULTS = {
                            0.7, 0.7, 0.8, 0.9, 1.0, 1.0, 0.9, 0.7, 0.5, 0.3, 0.1, 0.0],
     "visit_hour_factors_older": [0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.3, 0.6, 0.9, 1.0, 1.0, 0.9,
                                  0.6, 0.5, 0.6, 0.7, 0.7, 0.6, 0.5, 0.3, 0.15, 0.05, 0.0, 0.0],
-    "visit_avail_on": True,        # W-f: dorośli w dni robocze 8–16 h × 0,3 [założenie]
-    "visit_avail_adult_workday": [1.0] * 8 + [0.3] * 8 + [1.0] * 8,
+    "visit_avail_on": True,        # W-f: dorośli w dni robocze 8–16 h × 0,4 (GUS BCL 2023, tabl. 2: ≈ 0,42; jak SIPD)
+    "visit_avail_adult_workday": [1.0] * 8 + [0.4] * 8 + [1.0] * 8,
     # pogoda (gdy podane obie temperatury): f(Ta) / f(Ta dnia typowego), f = (1 − cold·max(0, 20 − Ta)) ×
     # (1 − heat·max(0, Ta − 25)); cold 0,016/°C (Klimek i in. 2022), heat 0,03 / starsi 0,06 [założenie]
     "visit_t_air": None,
@@ -240,7 +248,7 @@ DEFAULTS = {
     # shade_leafless). β = 1 -> bez zmian. Scenariusz PSM to jedna godzina dnia: słońce przyjęte jako obecne.
     "route_sun_on": False,
     "route_sun_beta": 1.0,         # β słońca (Singapur 1,16); PR-b a: do kalibracji z Z8
-    "route_sun_tree_rho": 0.5,     # ρ: cień drzewa liczy się jak ρ słońca [założenie, do sprawdzenia w źródle]
+    "route_sun_tree_rho": 0.5,     # ρ: odcinek w cieniu drzewa liczy się jak (1 − ρ) słońca (Melnikov i in. 2022, E[ρ] = 0,5)
     "route_sun_bots": True,        # boty też (jak noise_bots_avoid); false = tylko phantom
     "path_shade_default": 0.0,     # cień odcinka bez danych
     # R5 (S 7.12.2026; Picascia i Mitchell 2022): tolerancja składu odwiedzających, równowaga długookresowa reguły SIPD.
@@ -591,6 +599,7 @@ GUI_PARAMETERS = [
         ("dark_on", "Ciemność (widać tylko w kręgu lamp)"),
         ("lamp_radius", "Promień kręgu lampy (m)"),
         ("dark_detect_m", "Wykrycie w ciemności (m)"),
+        ("target_by_length", "T-g: cel ważony długością odcinka"),
         ("season", "Sezon (winter = krzewy liściaste nie zasłaniają)"),
         ("bush_evergreen_share", "Zimą udział zasłaniających (bez leaf_cycle)"),
     ]),
@@ -2000,6 +2009,23 @@ class Network:
         e = self.active[rng.randrange(len(self.active))]
         return (e, rng.uniform(0.0, e.length))
 
+    def random_target(self, model):
+        """Cel ruchu. Domyślnie jak random_location (każdy odcinek równie prawdopodobny, więc krótkie odcinki przy
+        skrzyżowaniach częściej). T-g (target_by_length): odcinek z p ∝ długości = punkt jednostajny na całej sieci."""
+        rng = model.rng
+        if not model.p["target_by_length"]:
+            return self.random_location(rng)
+        cum = self.__dict__.get("_cum_len")
+        if cum is None or len(cum) != len(self.active):
+            cum, t = [], 0.0
+            for e in self.active:
+                t += e.length
+                cum.append(t)
+            self._cum_len = cum
+        i = min(bisect.bisect_left(cum, rng.random() * cum[-1]), len(cum) - 1)
+        e = self.active[i]
+        return (e, rng.uniform(0.0, e.length))
+
     def route(self, src, dst, weights=None):
         """Najkrótsza trasa (wagi) z (krawędź, s) do (krawędź, s): lista (krawędź, s_od, s_do).
 
@@ -2159,7 +2185,7 @@ class Mover:
                     e = model.bike_edges[model.rng.randrange(len(model.bike_edges))]
                     self.target = (e, model.rng.uniform(0.0, e.length))
                 else:
-                    self.target = model.net.random_location(model.rng)
+                    self.target = model.net.random_target(model)
                 self.target_loc = self.target[0].point_at(self.target[1])[0]
                 sfm_virtual_path(model, self)
             elif isinstance(self, Phantom) and self.route_ver != model.graph_version:
@@ -2177,7 +2203,7 @@ class Mover:
                 e = model.bike_edges[model.rng.randrange(len(model.bike_edges))]
                 self.target = (e, model.rng.uniform(0.0, e.length))
             else:
-                self.target = model.net.random_location(model.rng)
+                self.target = model.net.random_target(model)
             self.target_loc = self.target[0].point_at(self.target[1])[0]
             self.route = None
         else:
@@ -2798,7 +2824,7 @@ class Model:
                     self.edge_shade_both[e.id] = tuple(idxs[best[1]][1])
         if b == 1.0:
             return
-        self.sun_w = [1.0 + (b - 1.0) * (1.0 - (1.0 - rho) * sh) for sh in self.edge_shade]
+        self.sun_w = [1.0 + (b - 1.0) * (1.0 - rho * sh) for sh in self.edge_shade]   # s = 1 − ρ·cień (Melnikov 2022)
         self.noise_w = (self.sun_w if self.noise_w is None
                         else [x * y for x, y in zip(self.noise_w, self.sun_w)])   # mnożnik trasy: hałas × słońce
         self.net.noise_w = self.noise_w
@@ -4596,6 +4622,22 @@ def test_visit_count_fixed_is_default():
     assert a.metrics() == b.metrics()
 
 
+def test_target_by_length():
+    """T-g: przy target_by_length odcinek celu z p ∝ długości; domyślnie każdy odcinek równie prawdopodobny."""
+    m = Model({"end_cycle": 1}, seed=3)
+    net = m.net
+    act = net.active
+    L = sum(e.length for e in act)
+    longest = max(act, key=lambda e: e.length)
+    m.p["target_by_length"] = True
+    n = 20000
+    hits = sum(net.random_target(m)[0] is longest for _ in range(n))
+    assert abs(hits / n - longest.length / L) < 0.01, (hits / n, longest.length / L)
+    m.p["target_by_length"] = False
+    hits = sum(net.random_target(m)[0] is longest for _ in range(n))
+    assert abs(hits / n - 1.0 / len(act)) < 0.01
+
+
 def test_visit_count_formula():
     """Liczba botów = pula × udział s_g(h, m, dzień, Ta); wartości jak bank_share w SIPD (5b)."""
     base = {"bot_count_mode": "visit", "visit_pool": 1000, "visit_present_share": 0.5, "visit_month": 7,
@@ -4605,7 +4647,7 @@ def test_visit_count_formula():
     m = Model(dict(base, visit_hour=10.5, visit_month=1), seed=1)
     assert m.visit_info["n"] == 200                                    # styczeń × 0,4
     wd = visit_counts(dict(resolved_params(dict(base, visit_weekday=2, visit_hour=10.5))))
-    assert wd["n"] == 150                                              # dzień roboczy 8–16 h × 0,3
+    assert wd["n"] == 200                                              # dzień roboczy 8–16 h × 0,4 (GUS BCL 2023)
     old = visit_counts(resolved_params(dict(base, visit_hour=13.0, visit_park="staszica")))
     assert old["older_pool_share"] == 0.290
     assert old["n_older"] == 73 and old["n_regular"] == 248         # 72,5 -> 73; 1000 × 0,71 × 0,35 = 248,4999… -> 248
@@ -4644,7 +4686,7 @@ def test_visit_count_population():
         q = visit_counts(dict(base, visit_hour=6.0 + (j + 0.5) / 4.0))
         s += (q["share_regular"] * 27415 + q["share_older"] * 3716) / 4.0
     daily = 0.5 * (27415 * 0.135 + 3716 * 0.254) * mf[6] / (sum(mf) / 12.0)
-    assert abs(s - daily * 25.0 / 60.0) / s < 1e-9, (s, daily)
+    assert abs(s - daily * base["visit_stay_min"] / 60.0) / s < 1e-9, (s, daily)
     half = visit_counts(dict(base, visit_hour=10.0, visit_catchment_share=0.25))
     assert abs(half["n"] - v["n"] / 2.0) <= 1
 
