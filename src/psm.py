@@ -82,6 +82,14 @@ DEFAULTS = {
     "bot_graph": "plain",
     # pamięć strachu: "shared" = na odcinku, wspólna, "individual" = osobna dla każdego phantoma (GAML: individual_fear)
     "fear_scope": "shared",
+    # wariant B awersji (decyzja S 20.12.2026; domyślnie jak dotąd). Diagnoza: doktorat/metodyka/morris_psm/
+    # MOD-RAP_2026-12-20_r01_awersja-diagnoza.md (stres powstaje na skrzyżowaniu, a kara trafiała w odcinek; depozyt
+    # w każdym cyklu nad progiem nasycał karę, więc β > 0 nie miało znaczenia)
+    "fear_target": "edge",         # "edge" = depozyt na bieżącym odcinku; "junction" = też na pozostałych odcinkach
+                                   # najbliższego skrzyżowania (węzeł stopnia >= 3), gdy phantom jest od niego <= fear_junction_m
+    "fear_junction_m": 15.0,       # m [założenie; depozyty leżą w medianie 1,4–3,9 m od skrzyżowania]
+    "fear_deposit_mode": "cycle",  # "cycle" = depozyt w każdym cyklu z adrenaliną > progu; "episode" = raz na epizod
+                                   # (przy przekroczeniu progu w górę; nowy epizod po spadku poniżej progu)
     # nasadzenia: "default" = park generowany -> losowe krzewy, plik -> przeszkody z pliku;
     # "controlled" = sterowane nasadzenia przy stałej powierzchni; "none" = bez przeszkód
     "planting": "default",
@@ -454,6 +462,8 @@ def visit_counts(p):
 CHOICES = {
     "bot_graph": ["weighted", "plain"],
     "fear_scope": ["shared", "individual"],
+    "fear_target": ["edge", "junction"],
+    "fear_deposit_mode": ["cycle", "episode"],
     "planting": ["default", "controlled", "none"],
     "bush_form": ["clumps", "band"],
     "bush_setback_scope": ["own", "all"],
@@ -497,6 +507,9 @@ GUI_PARAMETERS = [
     ("Warianty mechaniki", [
         ("bot_graph", "Graf botów (plain = boty nie znają strachu phantoma; weighted = boty na grafie phantoma)"),
         ("fear_scope", "Pamięć strachu (shared = wspólna, individual = osobna)"),
+        ("fear_target", "Gdzie odkładać strach (edge = odcinek, junction = całe skrzyżowanie)"),
+        ("fear_junction_m", "Zasięg skrzyżowania dla depozytu (m)"),
+        ("fear_deposit_mode", "Depozyt strachu (cycle = co cykl nad progiem, episode = raz na epizod)"),
     ]),
     ("Nasadzenia", [
         ("planting", "Nasadzenia"),
@@ -2264,7 +2277,8 @@ class Mover:
 class Phantom(Mover):
     __slots__ = ("vigilance", "adrenaline", "cortisol", "total_adrenaline", "total_cortisol",
                  "total_vigilance", "where_are_they", "where_were_they", "fear_events", "fear", "weights",
-                 "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps", "zself", "cgain", "dark_f", "company")
+                 "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps", "zself", "cgain", "dark_f", "company",
+                 "in_fear")
 
     def __init__(self, net, rng, speed, level):
         Mover.__init__(self, net, rng, speed)
@@ -2286,6 +2300,7 @@ class Phantom(Mover):
         self.mem_cycle = None   # Z4d: cykl, w którym bot był ostatnio widziany
         self.jumps = [0, 0, 0, 0, 0]   # liczba skoków strefy o 1, 2, 3, 4 (indeks = wielkość skoku)
         self.company = 0        # Z15: liczba spokojnych widocznych osób w ostatnim cyklu
+        self.in_fear = False    # wariant B: czy trwa epizod strachu (adrenalina > próg w poprzednim cyklu)
         self.zself = 1.0        # płeć: mnożnik stref phantoma (kobieta: phantom_female_zone_factor)
         self.cgain = 1.0        # płeć: mnożnik cortisol_gain
         self.dark_f = 1.0       # płeć: mnożnik stref wobec bota w ciemności
@@ -2397,6 +2412,20 @@ class Phantom(Mover):
             elif model.cycle - self.mem_cycle[i] <= span:
                 now[i] = self.mem_level[i]
 
+    def fear_edges(self, model):
+        """Odcinki, na które trafia depozyt strachu: bieżący, a przy fear_target = "junction" także pozostałe odcinki
+        bliższego końca bieżącego odcinka, jeśli to skrzyżowanie (stopień >= 3) nie dalej niż fear_junction_m."""
+        e = self.edge
+        if model.p["fear_target"] != "junction":
+            return (e,)
+        net = model.net
+        n = e.a if dist(net.nodes[e.a], self.loc) <= dist(net.nodes[e.b], self.loc) else e.b
+        inc = {x.id: x for x in net.adj[n]}
+        if len(inc) < 3 or dist(net.nodes[n], self.loc) > float(model.p["fear_junction_m"]):
+            return (e,)
+        inc.pop(e.id, None)
+        return (e,) + tuple(inc[k] for k in sorted(inc))
+
     def update_psychophysiology(self, model):
         p = model.p
         model._ignore = model.obstacles.containing(self.loc)
@@ -2422,10 +2451,14 @@ class Phantom(Mover):
         if feared:
             if not any(dist(f[0], self.loc) <= p["fear_spacing"] for f in model.fears):
                 model.fears.append((self.loc, int(min(255.0, 255.0 * self.adrenaline / 20.0))))
-            # odłóż strach na odcinku, na którym stoi phantom (fear_memory odcinka = suma wszystkich phantomów)
-            self.edge.fear_memory += p["fear_deposit"]
-            self.fear[self.edge.id] = self.fear.get(self.edge.id, 0.0) + p["fear_deposit"]
+            # odłóż strach na odcinku, na którym stoi phantom (fear_memory odcinka = suma wszystkich phantomów);
+            # wariant B: raz na epizod (fear_deposit_mode) i/lub na całe skrzyżowanie (fear_target)
+            if p["fear_deposit_mode"] != "episode" or not self.in_fear:
+                for e in self.fear_edges(model):
+                    e.fear_memory += p["fear_deposit"]
+                    self.fear[e.id] = self.fear.get(e.id, 0.0) + p["fear_deposit"]
             self.fear_events += 1
+        self.in_fear = feared
         # mapa stresu: bodźce odebrane na odcinku, na którym phantom stoi w tym cyklu
         st = model.edge_stats[self.edge.id]
         st[0] += 1
@@ -3862,6 +3895,43 @@ def test_fear_deposit_and_marker_spacing():
     ph.loc = (70.0, 0.0)
     ph.update_psychophysiology(m)
     assert len(m.fears) == 2
+
+
+def test_fear_episode_and_junction():
+    """Wariant B: depozyt raz na epizod i na całe skrzyżowanie (krzyż 4 ramion, węzeł w (50, 50))."""
+    roads = [[(0, 50), (50, 50)], [(50, 50), (100, 50)], [(50, 0), (50, 50)], [(50, 50), (50, 100)]]
+    m = Model({"bot_nb": 1, "phantom_nb": 1, "fear_deposit_mode": "episode", "fear_target": "junction"},
+              seed=1, roads=roads, obstacles=[], boundary=[])
+    ph = m.phantoms[0]
+    e0 = next(e for e in m.net.edges if e.pts[0] == (0.0, 50.0) or e.pts[-1] == (0.0, 50.0))
+    ph.edge, ph.loc = e0, (45.0, 50.0)
+    m.bots[0].loc = (0.0, 0.0)
+    ph.adrenaline = 20.0
+    ph.update_psychophysiology(m)
+    assert all(abs(e.fear_memory - 1.0) < 1e-12 for e in m.net.edges), [e.fear_memory for e in m.net.edges]
+    ph.adrenaline = 20.0
+    ph.update_psychophysiology(m)          # ten sam epizod: bez nowego depozytu
+    assert all(abs(e.fear_memory - 1.0) < 1e-12 for e in m.net.edges)
+    ph.adrenaline = 0.0
+    ph.update_psychophysiology(m)          # koniec epizodu
+    ph.loc = (20.0, 50.0)                  # 30 m od skrzyżowania: tylko własny odcinek
+    ph.adrenaline = 20.0
+    ph.update_psychophysiology(m)
+    assert abs(e0.fear_memory - 2.0) < 1e-12
+    assert all(abs(e.fear_memory - 1.0) < 1e-12 for e in m.net.edges if e is not e0)
+
+
+def test_fear_defaults_cycle_edge():
+    roads = [[(0, 50), (50, 50)], [(50, 50), (100, 50)], [(50, 0), (50, 50)], [(50, 50), (50, 100)]]
+    m = Model({"bot_nb": 1, "phantom_nb": 1}, seed=1, roads=roads, obstacles=[], boundary=[])
+    ph = m.phantoms[0]
+    e0 = next(e for e in m.net.edges if e.pts[0] == (0.0, 50.0) or e.pts[-1] == (0.0, 50.0))
+    ph.edge, ph.loc = e0, (45.0, 50.0)
+    m.bots[0].loc = (0.0, 0.0)
+    for _ in range(2):
+        ph.adrenaline = 20.0
+        ph.update_psychophysiology(m)
+    assert abs(e0.fear_memory - 2.0) < 1e-12 and sum(e.fear_memory for e in m.net.edges) == e0.fear_memory
 
 
 def test_decay_every_reweight():
