@@ -48,6 +48,13 @@ global {
 	// Pamięć strachu: false = wspólna na odcinku dla wszystkich phantomów, true = osobna dla każdego phantoma.
 	// Przy jednym phantomie oba warianty dają to samo.
 	bool individual_fear <- false;
+	// Wariant B awersji (decyzja S 20.12.2026; domyślnie jak dotąd, jak w porcie Pythona: fear_target, fear_deposit_mode).
+	// "edge" = depozyt na najbliższym odcinku; "junction" = też na pozostałych odcinkach bliższego końca tego odcinka,
+	// jeśli to skrzyżowanie (>= 3 odcinki) nie dalej niż fear_junction_m.
+	string fear_target <- "edge" among: ["edge", "junction"];
+	float fear_junction_m <- 15.0;
+	// "cycle" = depozyt w każdym cyklu z adrenaliną > progu; "episode" = raz na epizod (przy przekroczeniu progu w górę).
+	string fear_deposit_mode <- "cycle" among: ["cycle", "episode"];
 	// goto w GAMA traktuje wagi grafu także jako koszt RUCHU: na odcinku o wadze 10 × długość agent idzie 10× wolniej.
 	// Przy awersji phantom zwalniał więc na odcinkach, na których się bał, zostawał w pobliżu źródła strachu i odkładał
 	// kolejny strach (sprzężenie zwrotne; część phantomów prawie stawała). true = ruch z prędkością liczoną po długości,
@@ -822,6 +829,7 @@ species phantom skills: [pedestrian] {
    // własna pamięć strachu i graf (tylko przy individual_fear = true)
    map<road, float> my_fear <- [];
    graph my_network;
+   bool in_fear <- false;   // wariant B: czy trwa epizod strachu
 
    float vigilance <- 0.5;
    float adrenaline <- 0.5;
@@ -923,14 +931,27 @@ species phantom skills: [pedestrian] {
    		// To jest "ślad" — odcinek, na którym phantom się przestraszył,
    		// staje się mniej atrakcyjny przy przyszłym wyborze trasy.
    		road scared_road <- road closest_to self;
-   		if (scared_road != nil) {
-   			scared_road.fear_memory <- scared_road.fear_memory + fear_deposit;
-   			if (individual_fear) {
-   				my_fear[scared_road] <- ((my_fear contains_key scared_road) ? my_fear[scared_road] : 0.0) + fear_deposit;
+   		if (scared_road != nil and (fear_deposit_mode != "episode" or !in_fear)) {
+   			list<road> scared <- [scared_road];
+   			if (fear_target = "junction") {
+   				point pa <- first(scared_road.shape.points);
+   				point pb <- last(scared_road.shape.points);
+   				point nd <- ((pa distance_to location) <= (pb distance_to location)) ? pa : pb;
+   				list<road> inc <- road where ((first(each.shape.points) distance_to nd) < 0.001 or (last(each.shape.points) distance_to nd) < 0.001);
+   				if (length(inc) >= 3 and (nd distance_to location) <= fear_junction_m) {
+   					scared <- [scared_road] + (inc - scared_road);
+   				}
+   			}
+   			loop sr over: scared {
+   				sr.fear_memory <- sr.fear_memory + fear_deposit;
+   				if (individual_fear) {
+   					my_fear[sr] <- ((my_fear contains_key sr) ? my_fear[sr] : 0.0) + fear_deposit;
+   				}
    			}
    		}
    		// <<< FEEDBACK
    	}
+   	in_fear <- adrenaline > 11.5;
    	total_adrenaline <- total_adrenaline + adrenaline;
         total_cortisol   <- total_cortisol   + cortisol;
         total_vigilance  <- total_vigilance  + vigilance;
@@ -1154,6 +1175,9 @@ experiment Hall  type: gui {
 	parameter "Boty na grafie bez wag strachu" var: bots_plain_graph;
 	parameter "Osobna pamięć strachu phantomów" var: individual_fear;
 	parameter "Prędkość po długości (wagi tylko do trasy)" var: move_by_length;
+	parameter "Gdzie odkładać strach" var: fear_target;
+	parameter "Zasięg skrzyżowania dla depozytu (m)" var: fear_junction_m;
+	parameter "Depozyt strachu: co cykl / raz na epizod" var: fear_deposit_mode;
 	// <<< FEEDBACK
 	// >>> PROFILE WIEKU <<<
 	parameter "Prędkość phantoma (km/h)" var: phantom_speed_kmh category: "Populacja";
