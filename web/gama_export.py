@@ -85,7 +85,9 @@ SAME_NAME = [("end_cycle", "int"), ("phantom_speed_kmh", "float"), ("bot_speed_k
              ("att_stop_on", "bool"), ("att_stop_p", "float"), ("att_stop_min_s", "float"), ("att_stop_max_s", "float"),
              # T5: koszt trasy w słońcu (cień odcinka w polach SHP shade, shade_leaf)
              ("route_sun_on", "bool"), ("route_sun_beta", "float"), ("route_sun_tree_rho", "float"),
-             ("route_sun_bots", "bool"), ("path_shade_default", "float")]
+             ("route_sun_bots", "bool"), ("path_shade_default", "float"),
+             # wariant B awersji (20.12.2026)
+             ("fear_target", "string"), ("fear_junction_m", "float"), ("fear_deposit_mode", "string")]
 
 # parametry, które zapisuje geometria w SHP, i te, których GAML nie ma
 IN_SHP = ("park", "park_seed", "park_width", "park_height", "park_bushes", "planting", "planting_seed", "bush_area_total",
