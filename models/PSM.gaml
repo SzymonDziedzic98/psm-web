@@ -950,8 +950,10 @@ species phantom skills: [pedestrian] {
    			}
    		}
    		// <<< FEEDBACK
+   		in_fear <- true;
+   	} else {
+   		in_fear <- false;
    	}
-   	in_fear <- adrenaline > 11.5;
    	total_adrenaline <- total_adrenaline + adrenaline;
         total_cortisol   <- total_cortisol   + cortisol;
         total_vigilance  <- total_vigilance  + vigilance;
