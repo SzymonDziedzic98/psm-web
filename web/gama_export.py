@@ -6,6 +6,7 @@ Użycie w Pythonie:  zip_bytes, report = gama_export.package(model, params, gaml
 """
 import hashlib
 import io
+import math
 import json
 import re
 import struct
@@ -173,28 +174,36 @@ def _shp(shape_type, parts_list):
     return shp, shx
 
 
-def _dbf(n, env=None):
+def _dbf(n, env=None, ccw=None):
     """Pole numeryczne id; przy env = [(noise_db, att_stop_n)] także pola Modułu 9; przy krotkach 4-elementowych
-    także cień odcinka T5 (shade, shade_leaf: nazwa DBF ma najwyżej 10 znaków)."""
-    if env is None:
+    także cień odcinka T5 (shade, shade_leaf: nazwa DBF ma najwyżej 10 znaków).
+    ccw: 1/0 na odcinek, kierunek obiegu zamkniętych pętli (None = brak pętli, bez pola)."""
+    if env is None and ccw is None:
         head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 + 1, 1 + 10)
         field = b"id".ljust(11, b"\0") + b"N" + b"\0" * 4 + bytes([10, 0]) + b"\0" * 14
         rows = b"".join(b" " + str(i).rjust(10).encode() for i in range(n))
         return head + field + b"\r" + rows + b"\x1a"
-    fields = [(b"id", 10, 0), (b"noise_db", 8, 1), (b"att_stop_n", 6, 0)]
+    fields = [(b"id", 10, 0)] + ([(b"noise_db", 8, 1), (b"att_stop_n", 6, 0)] if env else [])
     if env and len(env[0]) == 4:                       # T5: cień odcinka
         fields += [(b"shade", 6, 3), (b"shade_leaf", 6, 3)]
+    if ccw is not None:
+        fields += [(b"ccw", 1, 0)]
     head = struct.pack("<B3BIHH20x", 3, 126, 1, 1, n, 32 + 32 * len(fields) + 1, 1 + sum(w for _f, w, _d in fields))
     desc = b"".join(f.ljust(11, b"\0") + b"N" + b"\0" * 4 + bytes([w, d]) + b"\0" * 14 for f, w, d in fields)
-    rows = b"".join(b" " + str(i).rjust(10).encode() + ("%.1f" % t[0]).rjust(8).encode() + str(int(t[1])).rjust(6).encode()
-                    + b"".join(("%.3f" % x).rjust(6).encode() for x in t[2:])
-                    for i, t in enumerate(env))
+    rows = b"".join(b" " + str(i).rjust(10).encode()
+                    + ((("%.1f" % t[0]).rjust(8) + str(int(t[1])).rjust(6) + "".join(("%.3f" % x).rjust(6) for x in t[2:])).encode()
+                       if t else b"")
+                    + (b"%d" % ccw[i] if ccw is not None else b"")
+                    for i, t in enumerate(env or [None] * n))
     return head + desc + b"\r" + rows + b"\x1a"
 
 
 def shp_files(base, roads, polys, env=None):
     """roads: [[(x, y), ...]], polys: [[pierścień, ...]] w metrach -> {nazwa pliku: bajty} dla obu warstw.
     env: [(noise_db, att_stop_n)] na odcinek (Moduł 9) albo None."""
+    closed = lambda q: len(q) > 3 and math.hypot(q[0][0] - q[-1][0], q[0][1] - q[-1][1]) < 1e-9
+    area = lambda q: sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(q, q[1:]))
+    ccw = [int(closed(r) and area(r) > 0) for r in roads] if any(closed(r) for r in roads) else None
     sh = lambda q: (q[0] + OFFSET[0], q[1] + OFFSET[1])
     out = {}
     for suf, typ, items in (("_sciezki", 3, [[[sh(q) for q in r]] for r in roads]),
@@ -202,7 +211,7 @@ def shp_files(base, roads, polys, env=None):
         shp, shx = _shp(typ, items)
         out[base + suf + ".shp"] = shp
         out[base + suf + ".shx"] = shx
-        out[base + suf + ".dbf"] = _dbf(len(items), env if suf == "_sciezki" else None)
+        out[base + suf + ".dbf"] = _dbf(len(items), *((env, ccw) if suf == "_sciezki" else ()))
         out[base + suf + ".prj"] = PRJ.encode()
     return out
 
