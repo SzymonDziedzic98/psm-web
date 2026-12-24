@@ -106,6 +106,10 @@ rows = psm.run_plan(plan, cycles=10000, jobs=4)
 open("runs.csv", "w").write(psm.dict_rows_csv(rows))
 ```
 
+## People from SIPD (`track_on`, off by default)
+
+With `track_on = True` the positions of people come from a recorded SIPD run and PSM only computes stress on them; the stress and visibility rules do not change. Record a run with `SIPD_WEB=../SIPD/web python web/tracks_from_sipd.py PARK.geojson tracks.txt --seed 1` and pass the file as `track_file`. Python and `models/PSM.gaml` read the same file. `track_observers = "file"` makes the phantoms people from the file (needs `aversion_strength = 0`, because fear cannot change a recorded route); `"model"` lets them walk by the PSM rules among those people.
+
 ## Tests
 
 `python src/psm.py --test` runs the tests of the port: the model equations against the GAML source, routing with fear memory, line of sight, file readers, network simplification, planting and the experiment plans. The browser app runs the same tests from its "Tests" tab.

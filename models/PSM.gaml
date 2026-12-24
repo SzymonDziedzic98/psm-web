@@ -145,6 +145,88 @@ global {
 	list<agent> walkers <- [];
 	// <<< PROFILE WIEKU
 
+	// >>> RUCH Z PLIKU (decyzja S 24.12.2026: wspólny ruch ludzi SIPD i PSM; jak class Tracks w porcie) <<<
+	// Położenia osób pochodzą z zapisu innego modelu (web/tracks_from_sipd.py), PSM liczy na nich tylko stres.
+	// Plik: wiersz 1 = psm-ruch;1;krok zapisu [s];liczba osób;liczba klatek;xmin;ymin;xmax;ymax (obrys sieci), dalej jedna
+	// klatka na wiersz: "id x y ruch" (1 idzie, 0 siedzi lub stoi, 2 idzie poza siecią, np. ulicą) rozdzielone średnikami, "-" = nikogo. Osoba o numerze i to bot[i].
+	bool track_on <- false;            // false = boty z reguł PSM, jak dotąd
+	string track_file <- "";
+	string track_observers <- "file";  // "file": phantomy to osoby z zapisu; "model": phantomy chodzą po swojemu
+	string track_log <- "";            // plik z przebiegiem phantomów cykl po cyklu (do porównania z Pythonem); "" = bez zapisu
+	list<string> track_lines <- [];
+	list<string> track_buf <- [];
+	float track_frame_s <- 1.5;
+	int track_frames <- 0;
+	float track_x0 <- 0.0;
+	float track_y1 <- 0.0;
+	float track_level0 <- 0.5;
+	int track_i <- -1;
+	map<int, list<float>> track_a <- [];
+	map<int, list<float>> track_b <- [];
+
+	action setup_track {
+		if (track_file = "") { error "track_on wymaga track_file (zapis z web/tracks_from_sipd.py)"; }
+		if !(track_observers in ["file", "model"]) { error "track_observers: file / model, nie " + track_observers; }
+		if (bot_older_share + bot_run_share + bot_bike_share > 0.0 or bike_paths_only or bot_group_on or sex_on or path_space
+			or att_stop_on or bot_count_mode != "fixed") { error "track_on: ruch pochodzi z pliku, wyłącz typy botów, grupy, płeć, path_space, att_stop_on i bot_count_mode"; }
+		if (track_observers = "file" and (aversion_strength != 0.0 or route_sun_on)) { error "track_on: trasa phantoma jest zapisana, więc aversion_strength = 0 i route_sun_on = false"; }
+		track_lines <- list<string>(text_file(track_file).contents);
+		list<string> h <- track_lines[0] split_with ";";
+		if (h[0] != "psm-ruch" or h[1] != "1") { error track_file + ": to nie jest zapis ruchu psm-ruch w wersji 1"; }
+		track_frame_s <- float(h[2]);
+		bot_nb <- int(h[3]);
+		track_frames <- int(h[4]);
+		track_x0 <- float(h[5]);
+		track_y1 <- float(h[8]);
+		// GAMA przesuwa obrys sieci do (0, 0) i odwraca oś y
+		if (abs(world.shape.width - (float(h[7]) - float(h[5]))) > 0.5 or abs(world.shape.height - (float(h[8]) - float(h[6]))) > 0.5) {
+			error track_file + ": zapis ruchu powstał na innej sieci ścieżek (obrys się nie zgadza)";
+		}
+		if ((end_cycle - 1) * step > (track_frames - 1) * track_frame_s + 1e-6) { error track_file + ": zapis ruchu jest krótszy niż przebieg"; }
+	}
+
+	map<int, list<float>> track_parse (int i) {
+		map<int, list<float>> out <- [];
+		string ln <- track_lines[i + 1];
+		if (ln != "-") {
+			loop rec over: ln split_with ";" {
+				list<string> v <- rec split_with " ";
+				out[int(v[0])] <- [float(v[1]) - track_x0, track_y1 - float(v[2]), float(v[3])];
+			}
+		}
+		return out;
+	}
+
+	// phantom = idąca osoba o najniższym numerze bez phantoma; po jej wyjściu z parku następna, od poziomu początkowego
+	action track_observe {
+		ask phantom {
+			if (track_id >= 0 and (!(bot[track_id].present) or bot[track_id].outside)) { track_id <- -1; }
+		}
+		list<int> taken <- phantom collect each.track_id;
+		ask phantom {
+			if (track_id < 0) {
+				list<bot> free <- bot where (each.present and !each.outside and !(int(each) in taken));
+				bot o <- free first_with each.moving;
+				if (o = nil and !empty(free)) { o <- first(free); }
+				if (o != nil) {
+					track_id <- int(o);
+					taken << track_id;
+					where_were_they <- [];
+					mem_level <- [];
+					gaze_ready <- false;
+					vigilance <- track_level0;
+					adrenaline <- track_level0;
+					cortisol <- track_level0;
+				}
+			}
+			if (track_id >= 0) {
+				location <- bot[track_id].location;
+				heading <- bot[track_id].heading;
+			}
+		}
+	}
+	// <<< RUCH Z PLIKU
+
 	// Z14: twardy rdzeń po do walk. Krok start -> location, który zbliża ciało na mniej niż sfm_shoulder_length
 	// do innego (i bliżej niż przed krokiem), jest obracany o 30°, 60°, 90° najpierw w stronę przeciwną do
 	// blokującego, potem w drugą; pierwszy krok w wolnej przestrzeni bez naruszenia rdzenia wygrywa, inaczej powrót.
@@ -187,6 +269,31 @@ global {
            	do pause;
         }
     }
+
+	// ruch z pliku: położenia wszystkich osób w bieżącym cyklu, przed krokiem agentów
+	reflex track_place when: track_on and cycle < end_cycle {
+		float x <- cycle * step / track_frame_s + 1e-9;
+		int i <- int(floor(x));
+		float f <- x - i;
+		if (i != track_i) {
+			track_a <- (track_i >= 0 and i = track_i + 1) ? track_b : track_parse(i);
+			track_b <- (i + 1 < track_frames) ? track_parse(i + 1) : track_a;
+			track_i <- i;
+		}
+		ask bot {
+			known <- present;
+			present <- track_a contains_key int(self);
+			if (present) {
+				list<float> q <- track_a[int(self)];
+				list<float> r <- (track_b contains_key int(self)) ? track_b[int(self)] : q;
+				location <- {q[0] + f * (r[0] - q[0]), q[1] + f * (r[1] - q[1])};
+				moving <- q[2] = 1.0;
+				outside <- q[2] = 2.0;
+				if (abs(r[0] - q[0]) + abs(r[1] - q[1]) > 1e-9) { heading <- {q[0], q[1]} towards {r[0], r[1]}; }
+			}
+		}
+		if (track_observers = "file") { do track_observe; }
+	}
 
 	int phantom_nb <- 1;
 	int bot_nb <- 80;
@@ -475,6 +582,7 @@ global {
 	}
 
     init {
+    	if (track_on) { do setup_track; }
     	if (bot_count_mode != "fixed") { do visit_bot_count(); }
     	if (season = "winter") {
     		// Z6: zimą krzewy liściaste nie zasłaniają (atrybut leaf_cycle w SHP przeszkód, jak w OSM)
@@ -585,6 +693,7 @@ global {
 		length_weights <- road as_map (each::each.shape.perimeter);
 		do rebuild_graph;
 		// <<< FEEDBACK
+		if (track_on and phantom_nb > 0) { track_level0 <- first(phantom).adrenaline; }
     }
 
 	// płeć: boty i phantom (jak _setup_sex w porcie; GAML: wspólny generator, porównanie statystyczne)
@@ -716,6 +825,10 @@ species bot skills: [pedestrian] {
 	list<bot> followers <- [];   // grupy: członkowie i dzieci lidera
 	float zf <- 1.0;         // grupy: mnożnik stref Halla wobec tego bota (dziecko: child_zone_factor; płeć: male_zone_factor)
 	string sex <- "";        // płeć: F / M ("" = wyłączona albo dziecko)
+	bool present <- false;   // ruch z pliku: jest w parku w tym cyklu
+	bool known <- false;     // ruch z pliku: był w parku w poprzednim cyklu
+	bool moving <- false;    // ruch z pliku: idzie ścieżką parku (false = siedzi, stoi albo jest poza siecią)
+	bool outside <- false;   // ruch z pliku: idzie poza siecią ścieżek: bodziec, ale nie phantom
 
 	// Z14: start w losowym miejscu przekroju ścieżki (do 20 prób bez nakładania), ciało = punkt, parametry SFM
 	action setup_space(list<point> placed) {
@@ -761,7 +874,7 @@ species bot skills: [pedestrian] {
 		}
 	}
 
-	reflex normal_move when: lead_bot = nil {   // grupy: członek idzie w miejscu lidera (ustawia go lider)
+	reflex normal_move when: lead_bot = nil and !track_on {   // grupy: członek idzie w miejscu lidera (ustawia go lider)
 		if (att_stop_on and stop_left > 0) {   // Moduł 9, R3: postój przy atraktorze
 			stop_left <- stop_left - 1;
 		} else {
@@ -868,11 +981,17 @@ species phantom skills: [pedestrian] {
       }
    }
 
+   int track_id <- -1;   // ruch z pliku: numer osoby, którą jest phantom (-1 = żadna)
+
    list<int> mem_level <- [];
    list<int> mem_cycle <- [];
 
-   reflex update_psychophysiology {
-      where_are_they <- bot collect ((each.zf * zself = 1.0 and dark_f = 1.0) ? distance_number(each.location) : distance_number_z(each.location, each.zf * zself));
+   reflex update_psychophysiology when: !track_on or track_observers = "model" or track_id >= 0 {
+      if (track_on) {   // ruch z pliku: tylko osoby w parku, bez samego siebie
+         where_are_they <- bot collect ((each.present and int(each) != track_id) ? distance_number(each.location) : 0);
+      } else {
+         where_are_they <- bot collect ((each.zf * zself = 1.0 and dark_f = 1.0) ? distance_number(each.location) : distance_number_z(each.location, each.zf * zself));
+      }
       if (memory_s > 0.0) {
          if (length(mem_level) != length(where_are_they)) {
             mem_level <- list_with(length(where_are_they), 0);
@@ -887,6 +1006,10 @@ species phantom skills: [pedestrian] {
                where_are_they[i] <- mem_level[i];
             }
          }
+      }
+
+      if (track_on and !empty(where_were_they)) {   // wejście do parku to nie zbliżenie: pierwszy cykl osoby bez skoku strefy
+         ask bot where !each.known { myself.where_were_they[int(self)] <- myself.where_are_they[int(self)]; }
       }
 
       float cc <- cortisol_cooldown;
@@ -934,7 +1057,15 @@ species phantom skills: [pedestrian] {
    	total_adrenaline <- total_adrenaline + adrenaline;
         total_cortisol   <- total_cortisol   + cortisol;
         total_vigilance  <- total_vigilance  + vigilance;
+      if (track_on and track_log != "") {
+         track_buf << "" + cycle + "," + int(self) + "," + track_id + "," + (track_id >= 0 and bot[track_id].moving ? 1 : 0) + "," + (location.x + track_x0)
+            + "," + (track_y1 - location.y) + "," + vigilance + "," + adrenaline + "," + cortisol;
+      }
 }
+   reflex track_save when: track_on and track_log != "" and int(self) = phantom_nb - 1 and ((cycle mod 500) = 499 or cycle >= end_cycle - 1) {
+      if (!empty(track_buf)) { save concatenate(track_buf, "\n") + "\n" to: track_log format: "text" rewrite: false; }
+      track_buf <- [];
+   }
 
    int distance_number(geometry loc) {
       // Z5: osoba poza kręgiem lampy niewidoczna dalej niż dark_detect_m
@@ -1061,7 +1192,7 @@ species phantom skills: [pedestrian] {
 		}
 	}
 
-	reflex normal_move {
+	reflex normal_move when: !track_on or track_observers = "model" {   // ruch z pliku: położenie ustawia track_place
 		if (att_stop_on and stop_left > 0) {   // Moduł 9, R3: postój przy atraktorze
 			stop_left <- stop_left - 1;
 		} else {
@@ -1257,6 +1388,10 @@ experiment Hall  type: gui {
 	parameter "Tolerancja punktu trasy (m)" var: waypoint_tolerance category: "Przestrzeń ścieżki";
 	parameter "Twardy rdzeń (bez przenikania)" var: hard_core category: "Przestrzeń ścieżki";
 	// <<< PROFILE WIEKU
+	parameter "Ruch osób z pliku (np. z SIPD)" var: track_on category: "Ruch z pliku";
+	parameter "Zapis ruchu (web/tracks_from_sipd.py)" var: track_file category: "Ruch z pliku";
+	parameter "Phantomy: file = osoby z zapisu, model = reguły PSM" var: track_observers among: ["file", "model"] category: "Ruch z pliku";
+	parameter "Zapis phantomów cykl po cyklu (puste = bez)" var: track_log category: "Ruch z pliku";
 
     output {
         display city_display autosave: cycle=end_cycle type:opengl {
