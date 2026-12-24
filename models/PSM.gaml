@@ -48,12 +48,211 @@ global {
 	// Pamięć strachu: false = wspólna na odcinku dla wszystkich phantomów, true = osobna dla każdego phantoma.
 	// Przy jednym phantomie oba warianty dają to samo.
 	bool individual_fear <- false;
+	// Wariant B awersji (decyzja S 20.12.2026; domyślnie jak dotąd, jak w porcie Pythona: fear_target, fear_deposit_mode).
+	// "edge" = depozyt na najbliższym odcinku; "junction" = też na pozostałych odcinkach bliższego końca tego odcinka,
+	// jeśli to skrzyżowanie (>= 3 odcinki) nie dalej niż fear_junction_m.
+	string fear_target <- "edge" among: ["edge", "junction"];
+	float fear_junction_m <- 15.0;
+	float fear_spacing <- 8.0;         // m, odstęp znaczników fear (tylko rysunek)
+	float adrenaline_threshold <- 11.5;
+	// "cycle" = depozyt w każdym cyklu z adrenaliną > progu; "episode" = raz na epizod (przy przekroczeniu progu w górę).
+	string fear_deposit_mode <- "cycle" among: ["cycle", "episode"];
 	// goto w GAMA traktuje wagi grafu także jako koszt RUCHU: na odcinku o wadze 10 × długość agent idzie 10× wolniej.
 	// Przy awersji phantom zwalniał więc na odcinkach, na których się bał, zostawał w pobliżu źródła strachu i odkładał
 	// kolejny strach (sprzężenie zwrotne; część phantomów prawie stawała). true = ruch z prędkością liczoną po długości,
 	// wagi strachu służą tylko do wyboru trasy (jak w porcie Pythona). false = dawne zachowanie.
 	bool move_by_length <- true;
 	map<road, float> length_weights;
+
+	// >>> ZGODNOŚĆ Z PORTEM (polecenie S 24.12.2026: kod GAML i Pythona ma być identyczny) <<<
+	// true = te same reguły co src/psm.py: ruch po odcinku z położeniem s, własna trasa (route), widoczność jako linia
+	// phantom -> bot, strach i hałas na odcinku, na którym agent stoi. Te same losowania dają ten sam wynik (replay_file).
+	// false = dawne zachowanie: goto, masked_by (wielokąt widoczności), road closest_to (przebiegi sprzed 24.12.2026).
+	// Przy path_space ruch zostaje w skillu pedestrian; percepcja i psychofizjologia jak w porcie.
+	bool port_rules <- true;
+	bool largest_component <- true;    // agenci tylko na największej składowej sieci (jak w porcie)
+	string replay_file <- "";          // test zgodności: położenia, prędkości i cele agentów z pliku (web/zgodnosc_gama.py)
+	list<string> replay_lines <- [];
+	list<road> net_roads <- [];        // odcinki wg net_id
+	list<point> net_nodes <- [];
+	list<list<int>> net_adj <- [];     // węzeł -> odcinki
+	list<float> bot_w <- [];           // wagi botów (plain) wg net_id
+	list<float> road_w <- [];          // wagi wspólnego grafu strachu wg net_id
+	list<float> bike_w <- [];
+	int graph_version <- 0;
+
+	// węzły (końce odcinków zaokrąglone do 1 mm), długości narastająco, największa składowa
+	action setup_network {
+		map<string, int> idx <- [];
+		int k <- 0;
+		ask road {
+			seg <- [];
+			loop q over: shape.points {
+				if (empty(seg) or (last(seg) distance_to q) > 1e-9) { seg << q; }
+			}
+			cum <- [0.0];
+			loop i from: 1 to: length(seg) - 1 { cum << last(cum) + (seg[i - 1] distance_to seg[i]); }
+			len <- last(cum);
+			string ka <- string(int(round(first(seg).x * 1000))) + "_" + string(int(round(first(seg).y * 1000)));
+			string kb <- string(int(round(last(seg).x * 1000))) + "_" + string(int(round(last(seg).y * 1000)));
+			if !(idx contains_key ka) { idx[ka] <- length(net_nodes); net_nodes << first(seg); net_adj << []; }
+			if !(idx contains_key kb) { idx[kb] <- length(net_nodes); net_nodes << last(seg); net_adj << []; }
+			na <- idx[ka]; nb <- idx[kb];
+			net_id <- k;
+			k <- k + 1;
+			net_roads << self;
+			net_adj[na] << net_id;
+			net_adj[nb] << net_id;
+		}
+		if (largest_component) {
+			list<int> comp <- list_with(length(net_nodes), -1);
+			int c <- 0;
+			list<float> clen <- [];
+			loop v from: 0 to: length(net_nodes) - 1 {
+				if (comp[v] < 0) {
+					list<int> stack <- [v];
+					comp[v] <- c;
+					loop while: !empty(stack) {
+						int u <- last(stack);
+						remove index: length(stack) - 1 from: stack;
+						loop e over: net_adj[u] {
+							int w <- net_roads[e].na = u ? net_roads[e].nb : net_roads[e].na;
+							if (comp[w] < 0) { comp[w] <- c; stack << w; }
+						}
+					}
+					clen << sum((net_roads where (comp[each.na] = c)) collect each.len);
+					c <- c + 1;
+				}
+			}
+			if (c > 1) {
+				int best <- clen index_of max(clen);
+				list<road> out <- net_roads where (comp[each.na] != best);
+				write "Sieć: " + c + " składowych, pominięto " + length(out) + " odcinków poza największą";
+				ask out { do die; }
+				net_roads <- []; net_nodes <- []; net_adj <- [];
+				do setup_network;
+			}
+		}
+	}
+
+	// położenie i kierunek na odcinku w odległości s od początku (jak Edge.point_at)
+	point net_point(road e, float s) {
+		int i <- net_seg(e, s);
+		float g <- e.cum[i + 1] - e.cum[i];
+		float t <- g = 0 ? 0.0 : (max([0.0, min([e.len, s])]) - e.cum[i]) / g;
+		point a <- e.seg[i];
+		point b <- e.seg[i + 1];
+		return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+	}
+	int net_seg(road e, float s) {
+		int lo <- 0;
+		int hi <- length(e.cum) - 1;
+		loop while: hi - lo > 1 {
+			int mid <- (lo + hi) div 2;
+			if (e.cum[mid] <= s) { lo <- mid; } else { hi <- mid; }
+		}
+		return lo;
+	}
+
+	// najkrótsza trasa wg wag W z (e0, s0) do (e1, s1): [[odcinek, s_od, s_do], ...] (jak Network.route)
+	list<list<float>> net_route(int e0, float s0, int e1, float s1, list<float> W) {
+		if (e0 = e1) { return [[float(e0), s0, s1]]; }
+		road r0 <- net_roads[e0];
+		road r1 <- net_roads[e1];
+		float f0 <- W[e0] / r0.len;
+		float f1 <- W[e1] / r1.len;
+		int n <- length(net_nodes);
+		list<float> best <- list_with(n, 1e300);
+		list<int> prev_e <- list_with(n, -1);   // -1 = start z odcinka e0
+		list<int> prev_n <- list_with(n, -1);
+		list<float> first_s <- list_with(n, 0.0);
+		list<float> hd <- [];                   // kopiec binarny: koszty
+		list<int> hv <- [];                     // kopiec binarny: węzły
+		loop z from: 0 to: 1 {
+			int v <- z = 0 ? r0.na : r0.nb;
+			float c <- z = 0 ? s0 * f0 : (r0.len - s0) * f0;
+			if (c < best[v]) {
+				best[v] <- c;
+				first_s[v] <- z = 0 ? 0.0 : r0.len;
+				hd << c; hv << v;
+				if (length(hd) = 2 and hd[1] < hd[0]) { hd <- [hd[1], hd[0]]; hv <- [hv[1], hv[0]]; }
+			}
+		}
+		float best_total <- 1e300;
+		int best_end <- -1;
+		loop while: !empty(hd) {
+			float cost <- hd[0];
+			int u <- hv[0];
+			int li <- length(hd) - 1;
+			hd[0] <- hd[li]; hv[0] <- hv[li];
+			remove index: li from: hd;
+			remove index: li from: hv;
+			int i <- 0;
+			bool go <- true;
+			loop while: go {
+				int m <- i;
+				int l <- 2 * i + 1;
+				if (l < li and hd[l] < hd[m]) { m <- l; }
+				if (l + 1 < li and hd[l + 1] < hd[m]) { m <- l + 1; }
+				if (m = i) { go <- false; }
+				else {
+					float td <- hd[i]; hd[i] <- hd[m]; hd[m] <- td;
+					int tv <- hv[i]; hv[i] <- hv[m]; hv[m] <- tv;
+					i <- m;
+				}
+			}
+			if (cost >= best_total) { break; }
+			if (cost <= best[u]) {
+				float gl <- 1e300;
+				if (u = r1.na) { gl <- s1 * f1; }
+				if (u = r1.nb) { gl <- (r1.na = r1.nb) ? (r1.len - s1) * f1 : min([gl, (r1.len - s1) * f1]); }
+				if (cost + gl < best_total) { best_total <- cost + gl; best_end <- u; }
+				loop e over: net_adj[u] {
+					road r <- net_roads[e];
+					int v <- r.na = u ? r.nb : r.na;
+					float nc <- cost + W[e];
+					if (nc < best[v]) {
+						best[v] <- nc;
+						prev_e[v] <- e;
+						prev_n[v] <- u;
+						hd << nc; hv << v;
+						int j <- length(hd) - 1;
+						loop while: j > 0 and hd[(j - 1) div 2] > hd[j] {
+							int q <- (j - 1) div 2;
+							float td <- hd[q]; hd[q] <- hd[j]; hd[j] <- td;
+							int tv <- hv[q]; hv[q] <- hv[j]; hv[j] <- tv;
+							j <- q;
+						}
+					}
+				}
+			}
+		}
+		if (best_end < 0) { return []; }
+		list<list<float>> legs <- [[float(e1), best_end = r1.na ? 0.0 : r1.len, s1]];
+		int u <- best_end;
+		loop while: prev_e[u] >= 0 {
+			int e <- prev_e[u];
+			int w <- prev_n[u];
+			legs << (net_roads[e].na = w ? [float(e), 0.0, net_roads[e].len] : [float(e), net_roads[e].len, 0.0]);
+			u <- w;
+		}
+		legs << [float(e0), s0, first_s[u]];
+		legs <- reverse(legs);
+		return legs where (each[1] != each[2]);
+	}
+
+	// wagi grafów wg net_id (jak Network.reweight i Model.rebuild_graph)
+	action rebuild_weights {
+		road_w <- net_roads collect (each.len * (1.0 + aversion_strength * each.fear_memory) * each.noise_w);
+		if (individual_fear) {
+			ask phantom {
+				my_w <- net_roads collect (each.len * each.noise_w);
+				loop r over: my_fear.keys { my_w[r.net_id] <- r.len * (1.0 + aversion_strength * my_fear[r]) * r.noise_w; }
+			}
+		}
+		graph_version <- graph_version + 1;
+	}
+	// <<< ZGODNOŚĆ Z PORTEM
 
 	// >>> PROFILE WIEKU (gałąź feature/profile-wieku; wartości domyślne = model jak w v1.0-ufug) <<<
 	// Z3a: prędkość phantoma i koniec przebiegu jako parametry (wcześniej 4 km/h i 10000 na sztywno)
@@ -222,6 +421,7 @@ global {
 			if (track_id >= 0) {
 				location <- bot[track_id].location;
 				heading <- bot[track_id].heading;
+				if (port_rules) { cur_road <- road closest_to location; }   // odcinek dla depozytu strachu i hałasu
 			}
 		}
 	}
@@ -599,6 +799,7 @@ global {
     	} else {
         	create road from: shape_file_roads ;
         }
+        if (port_rules) { do setup_network; }
         if (path_space) {
         	// Z14: atrybut width (m) z SHP, jeśli jest
         	ask road {
@@ -608,17 +809,28 @@ global {
         }
         if (noise_on or att_stop_on) { do setup_env; }   // Moduł 9 (bez losowania)
         if (route_sun_on) { do setup_sun; }              // T5 (bez losowania)
+        if (replay_file != "") {
+        	replay_lines <- list<string>(text_file(replay_file).contents);
+        	bot_nb <- replay_lines count (each at 0 = "b");
+        	phantom_nb <- replay_lines count (each at 0 = "p");
+        }
         create bot number: bot_nb {
         	speed <- bot_speed_kmh #km/#h + gauss(0, bot_speed_sd);
-			location <- any_location_in( one_of(road) );
+			if (port_rules) { speed <- max([0.0, speed]); do net_place(road(one_of(road)), -1.0); }
+			else { location <- any_location_in( one_of(road) ); }
 			target <- location;
 			shape <- triangle(5);
         }
         create phantom number: phantom_nb {
         	speed <- phantom_speed_kmh #km/#h ;
-			location <- any_location_in(one_of(road));
+			if (port_rules) { do net_place(road(one_of(road)), -1.0); }
+			else { location <- any_location_in(one_of(road)); }
 			target <- location;
 			shape <- triangle(10);
+		}
+		if (replay_file != "") {
+			list<net_mover> all <- list<net_mover>(bot) + list<net_mover>(phantom);
+			loop i from: 0 to: length(all) - 1 { ask all[i] { do load_replay(replay_lines[i]); } }
 		}
 		// Z3b, Z12: typy botów po utworzeniu agentów (przy udziałach 0 nic się nie losuje: generator jak dotąd)
 		if (bot_older_share + bot_run_share + bot_bike_share > 0.0) {
@@ -639,8 +851,11 @@ global {
 				bike_roads <- road where (each.bike_tag = "yes" or each.bike_tag = "designated");
 				if (!empty(bike_roads)) {
 					bike_network <- as_edge_graph(bike_roads);
+					// jak w porcie: cała sieć, poza drogą rowerową waga × 1000 (rowerzysta nie utknie na oderwanym kawałku)
+					if (port_rules) { bike_w <- net_roads collect ((each in bike_roads) ? each.len : each.len * 1000.0); }
 					ask bot where (each.kind = "bike") {
-						location <- any_location_in(one_of(bike_roads));
+						if (port_rules) { do net_place(one_of(bike_roads), -1.0); }
+						else { location <- any_location_in(one_of(bike_roads)); }
 						target <- location;
 					}
 				}
@@ -674,6 +889,7 @@ global {
 		// Z4c: losowa faza rozglądania się (losowanie tylko przy scan_amp_deg > 0)
 		if (scan_amp_deg > 0.0) {
 			ask phantom { scan_phase <- rnd(360.0); }
+			if (replay_file != "") { ask phantom { scan_phase <- float((replay_lines[bot_nb + int(self)] split_with ";")[5]); } }
 		}
 		// Z5: lampy
 		if (lamps_file != "") {
@@ -691,6 +907,7 @@ global {
 				* (bot_n ? each.noise_w / each.sun_w : 1.0) * (bot_s ? each.sun_w : 1.0))));
 		}
 		length_weights <- road as_map (each::each.shape.perimeter);
+		bot_w <- net_roads collect (each.len * (bot_n ? each.noise_w / each.sun_w : 1.0) * (bot_s ? each.sun_w : 1.0));
 		do rebuild_graph;
 		// <<< FEEDBACK
 		if (track_on and phantom_nb > 0) { track_level0 <- first(phantom).adrenaline; }
@@ -761,7 +978,7 @@ global {
 					speed <- slow * max([0.05, 1.0 - bot_group_speed_penalty * (n - 1)]);
 					followers <- copy_between(adults, 1, length(adults)) + kids;
 					loop f over: followers {
-						ask f { lead_bot <- myself; location <- myself.location; heading <- myself.heading; target <- myself.target; }
+						ask f { lead_bot <- myself; do copy_place(myself); }
 					}
 				}
 			}
@@ -771,6 +988,8 @@ global {
 
 	// >>> FEEDBACK: przebudowa ważonego grafu <<<
 	action rebuild_graph {
+		if (port_rules) { do rebuild_weights; }
+		if (port_rules and !path_space) { return; }   // grafy GAMA tylko dla dawnych reguł i skilla pedestrian
 		map<road, float> weights <- road as_map (each:: (each.shape.perimeter * (1.0 + aversion_strength * each.fear_memory) * each.noise_w));
 		road_network <- as_edge_graph(road) with_weights weights;
 		if (individual_fear) {
@@ -818,8 +1037,91 @@ species obstacle {
 	}
 }
 
-species bot skills: [pedestrian] {
+// ruch po sieci jak Mover w porcie: odcinek + położenie s, trasa liczona przez net_route
+species net_mover skills: [pedestrian] {
 	point target;
+	road cur_road <- nil;       // odcinek, na którym agent stoi
+	float cur_s <- 0.0;
+	road tgt_road <- nil;
+	float tgt_s <- 0.0;
+	list<list<float>> legs <- [];
+	int leg_i <- 0;
+	bool has_route <- false;
+	int route_ver <- -1;
+	list<string> replay <- [];  // test zgodności: kolejne cele "odcinek:s"
+	int replay_i <- 0;
+
+	action net_place(road r, float s) {      // s < 0: losowe położenie na odcinku
+		cur_road <- r;
+		cur_s <- s < 0 ? rnd(r.len) : s;
+		location <- world.net_point(r, cur_s);
+		int i <- world.net_seg(r, cur_s);
+		heading <- r.seg[i] towards r.seg[i + 1];
+		has_route <- false;
+	}
+	action load_replay(string line) {        // rodzaj;prędkość;odcinek;s;cel,cel,...
+		list<string> f <- line split_with ";";
+		speed <- float(f[1]);
+		do net_place(net_roads[int(f[2])], float(f[3]));
+		target <- location;
+		replay <- f[4] split_with ",";
+	}
+	action copy_place(net_mover l) {         // grupy: członek w miejscu lidera
+		location <- l.location;
+		heading <- l.heading;
+		target <- l.target;
+		cur_road <- l.cur_road;
+		cur_s <- l.cur_s;
+	}
+	action net_target(list<road> among_roads) {   // nowy cel; pusta lista = cała sieć
+		if (!empty(replay)) {
+			list<string> q <- replay[replay_i] split_with ":";
+			replay_i <- replay_i + 1;
+			tgt_road <- net_roads[int(q[0])];
+			tgt_s <- float(q[1]);
+		} else {
+			if (!empty(among_roads)) { tgt_road <- one_of(among_roads); }
+			else if (target_by_length) {
+				if (empty(road_len_w)) { road_len_w <- net_roads collect each.len; }
+				tgt_road <- net_roads[rnd_choice(road_len_w)];
+			} else { tgt_road <- one_of(net_roads); }
+			tgt_s <- rnd(tgt_road.len);
+		}
+		target <- world.net_point(tgt_road, tgt_s);
+		has_route <- false;
+	}
+	// fixed_w: wagi stałe w przebiegu, więc trasy nie trzeba liczyć od nowa po przebudowie grafu
+	action net_goto(list<float> W, bool fixed_w) {
+		if (!has_route or (!fixed_w and route_ver != graph_version)) {
+			legs <- world.net_route(cur_road.net_id, cur_s, tgt_road.net_id, tgt_s, W);
+			leg_i <- 0;
+			has_route <- true;
+			route_ver <- graph_version;
+		}
+		float remaining <- speed * step;
+		loop while: remaining > 0 and leg_i < length(legs) {
+			list<float> g <- legs[leg_i];
+			road e <- net_roads[int(g[0])];
+			float s_to <- g[2];
+			float left <- (e = cur_road) ? abs(s_to - cur_s) : abs(s_to - g[1]);
+			if (e != cur_road) { cur_road <- e; cur_s <- g[1]; }
+			bool fwd <- s_to >= cur_s;
+			if (remaining >= left) {
+				cur_s <- s_to;
+				remaining <- remaining - left;
+				leg_i <- leg_i + 1;
+			} else {
+				cur_s <- cur_s + (fwd ? remaining : 0.0 - remaining);
+				remaining <- 0.0;
+			}
+			int i <- world.net_seg(e, cur_s);
+			location <- world.net_point(e, cur_s);
+			heading <- fwd ? (e.seg[i] towards e.seg[i + 1]) : (e.seg[i + 1] towards e.seg[i]);
+		}
+	}
+}
+
+species bot parent: net_mover {
 	string kind <- "walk";   // Z3b, Z12: walk / older / run / bike; grupy: child
 	bot lead_bot <- nil;     // grupy: lider, z którym bot idzie
 	list<bot> followers <- [];   // grupy: członkowie i dzieci lidera
@@ -864,6 +1166,8 @@ species bot skills: [pedestrian] {
 		road e <- nil;
 		if (path_space) {
 			e <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : nil;
+		} else if (port_rules) {
+			e <- cur_road;
 		} else if (current_edge != nil) {
 			e <- road(current_edge);
 			if (e = nil) { e <- road closest_to self; }
@@ -891,6 +1195,15 @@ species bot skills: [pedestrian] {
 					location <- world.core_fix(self, start, r);
 				}
 				if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+				if (port_rules) {
+					road wr <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : nil;
+					if (wr != nil) { cur_road <- wr; }
+				}
+			} else if (port_rules) {
+				if ((target distance_to location) < 1) { do net_target(on_bike_net ? bike_roads : []); }
+				else if (on_bike_net) { do net_goto(bike_w, true); }
+				else if (bots_plain_graph) { do net_goto(bot_w, true); }
+				else { do net_goto(road_w, false); }
 			} else {
 				if ((target distance_to location)<1) {
 					target <- on_bike_net ? any_location_in(one_of(bike_roads)) : world.random_target();
@@ -908,7 +1221,7 @@ species bot skills: [pedestrian] {
 			if (att_stop_on) { do env_stop_check; }
 		}
 		loop f over: followers {               // grupy: członkowie w miejscu lidera
-			ask f { location <- myself.location; heading <- myself.heading; target <- myself.target; }
+			ask f { do copy_place(myself); }
 		}
 	}
 
@@ -925,16 +1238,17 @@ species fear {
 	}
 }
 
-species phantom skills: [pedestrian] {
+species phantom parent: net_mover {
 
    float total_adrenaline <- 0.0;
     float total_cortisol   <- 0.0;
     float total_vigilance  <- 0.0;
 
-   point target;
    // własna pamięć strachu i graf (tylko przy individual_fear = true)
    map<road, float> my_fear <- [];
+   list<float> my_w <- [];   // własne wagi odcinków (port_rules)
    graph my_network;
+   bool in_fear <- false;   // wariant B: czy trwa epizod strachu
 
    float vigilance <- 0.5;
    float adrenaline <- 0.5;
@@ -950,15 +1264,15 @@ species phantom skills: [pedestrian] {
    float cgain <- 1.0;      // płeć: mnożnik przyrostu kortyzolu
    float dark_f <- 1.0;     // płeć: mnożnik stref wobec bota w ciemności
 
-   geometry public_perception_geometry  update: circle(public, location)  masked_by obstacle;
-   geometry social_perception_geometry  update: circle(social, location)  masked_by obstacle;
-   geometry personal_perception_geometry  update: circle(personal, location)  masked_by obstacle;
-   geometry intimate_perception_geometry    update: circle(intimate, location)    masked_by obstacle;
+   geometry public_perception_geometry update: port_rules ? nil : (circle(public, location) masked_by obstacle);
+   geometry social_perception_geometry update: port_rules ? nil : (circle(social, location) masked_by obstacle);
+   geometry personal_perception_geometry update: port_rules ? nil : (circle(personal, location) masked_by obstacle);
+   geometry intimate_perception_geometry update: port_rules ? nil : (circle(intimate, location) masked_by obstacle);
    // Z4b: strefy za plecami (liczone tylko przy fov_deg < 360; promienie × rear_factor, rear_zones stref od intymnej)
-   geometry rear_intimate_geometry update: (fov_deg < 360.0 and rear_zones >= 1) ? (rear_masked ? (circle(intimate * rear_factor, location) masked_by obstacle) : circle(intimate * rear_factor, location)) : nil;
-   geometry rear_personal_geometry update: (fov_deg < 360.0 and rear_zones >= 2) ? (rear_masked ? (circle(personal * rear_factor, location) masked_by obstacle) : circle(personal * rear_factor, location)) : nil;
-   geometry rear_social_geometry   update: (fov_deg < 360.0 and rear_zones >= 3) ? (rear_masked ? (circle(social * rear_factor, location) masked_by obstacle) : circle(social * rear_factor, location)) : nil;
-   geometry rear_public_geometry   update: (fov_deg < 360.0 and rear_zones >= 4) ? (rear_masked ? (circle(public * rear_factor, location) masked_by obstacle) : circle(public * rear_factor, location)) : nil;
+   geometry rear_intimate_geometry update: (!port_rules and fov_deg < 360.0 and rear_zones >= 1) ? (rear_masked ? (circle(intimate * rear_factor, location) masked_by obstacle) : circle(intimate * rear_factor, location)) : nil;
+   geometry rear_personal_geometry update: (!port_rules and fov_deg < 360.0 and rear_zones >= 2) ? (rear_masked ? (circle(personal * rear_factor, location) masked_by obstacle) : circle(personal * rear_factor, location)) : nil;
+   geometry rear_social_geometry   update: (!port_rules and fov_deg < 360.0 and rear_zones >= 3) ? (rear_masked ? (circle(social * rear_factor, location) masked_by obstacle) : circle(social * rear_factor, location)) : nil;
+   geometry rear_public_geometry   update: (!port_rules and fov_deg < 360.0 and rear_zones >= 4) ? (rear_masked ? (circle(public * rear_factor, location) masked_by obstacle) : circle(public * rear_factor, location)) : nil;
 
    // Z4c: spojrzenie obraca się ku kierunkowi ruchu najwyżej o turn_rate_dps × krok, plus rozglądanie się
    float gaze <- 0.0;
@@ -966,12 +1280,15 @@ species phantom skills: [pedestrian] {
    bool gaze_ready <- false;
    float scan_phase <- 0.0;
    reflex update_gaze when: fov_deg < 360.0 {
+      // port_rules: kąty jak w porcie (oś y w górę; w GAMA oś y idzie w dół, więc znak przeciwny)
+      float hd <- port_rules ? 0.0 - heading : heading;
       if (!gaze_ready or turn_rate_dps <= 0.0) {
-         gaze <- heading;
+         gaze <- hd;
          gaze_ready <- true;
       } else {
-         float d <- heading - gaze;
+         float d <- hd - gaze;
          d <- d - 360.0 * floor((d + 180.0) / 360.0);
+         if (port_rules and d > 180.0 - 1e-7) { d <- -180.0; }   // zawrócenie: zawsze ta sama strona, nie szum zaokrągleń
          float mx <- turn_rate_dps * step;
          gaze <- gaze + max([0.0 - mx, min([mx, d])]);
       }
@@ -986,12 +1303,43 @@ species phantom skills: [pedestrian] {
    list<int> mem_level <- [];
    list<int> mem_cycle <- [];
 
-   reflex update_psychophysiology when: !track_on or track_observers = "model" or track_id >= 0 {
-      if (track_on) {   // ruch z pliku: tylko osoby w parku, bez samego siebie
-         where_are_they <- bot collect ((each.present and int(each) != track_id) ? distance_number(each.location) : 0);
-      } else {
-         where_are_they <- bot collect ((each.zf * zself = 1.0 and dark_f = 1.0) ? distance_number(each.location) : distance_number_z(each.location, each.zf * zself));
+   // strefa bota jak distance_number w porcie: odległość + linia widoczności (przeszkody, w których stoi phantom, pomijane)
+   list<obstacle> inside_obst <- [];
+   bool sees(point q) {
+      return empty((obstacle overlapping line([location, q])) - inside_obst);
+   }
+   bool lit(point q) {
+      lamp l <- lamp closest_to q;
+      return l != nil and (l distance_to q) <= lamp_radius;
+   }
+   int zone_port(point q, float zfac) {
+      float d <- location distance_to q;
+      if (fov_deg < 360.0) {
+         float off <- (d > 0.0 ? 0.0 - (location towards q) : 0.0) - look;
+         off <- abs(off - 360.0 * floor((off + 180.0) / 360.0));
+         if (off > fov_deg / 2.0) {            // za plecami: rear_zones stref od intymnej, promienie × rear_factor
+            int lv <- (d <= intimate * rear_factor) ? 4 : ((d <= personal * rear_factor) ? 3 : ((d <= social * rear_factor) ? 2 : ((d <= public * rear_factor) ? 1 : 0)));
+            if (lv < 5 - rear_zones) { return 0; }
+            if (dark_on and d > dark_detect_m and !lit(q)) { return 0; }
+            if (rear_masked and !sees(q)) { return 0; }
+            return lv;
+         }
       }
+      if (d > public) { return 0; }
+      if (dark_on and d > dark_detect_m and !lit(q)) { return 0; }
+      if (!sees(q)) { return 0; }
+      if (zfac != 1.0) { d <- d / zfac; }
+      if (dark_f != 1.0 and dark_on and !lit(q)) { d <- d / dark_f; }
+      return (d <= intimate) ? 4 : ((d <= personal) ? 3 : ((d <= social) ? 2 : 1));
+   }
+
+   reflex update_psychophysiology when: !track_on or track_observers = "model" or track_id >= 0 {
+      if (port_rules) { inside_obst <- obstacle overlapping location; }
+      if (track_on) {   // ruch z pliku: tylko osoby w parku, bez samego siebie
+         where_are_they <- bot collect ((each.present and int(each) != track_id) ? (port_rules ? zone_port(each.location, 1.0) : distance_number(each.location)) : 0);
+      } else if (port_rules) {
+         where_are_they <- bot collect zone_port(each.location, each.zf * zself);
+      } else { where_are_they <- bot collect ((each.zf * zself = 1.0 and dark_f = 1.0) ? distance_number(each.location) : distance_number_z(each.location, each.zf * zself)); }
       if (memory_s > 0.0) {
          if (length(mem_level) != length(where_are_they)) {
             mem_level <- list_with(length(where_are_they), 0);
@@ -1015,7 +1363,7 @@ species phantom skills: [pedestrian] {
       float cc <- cortisol_cooldown;
       float ac <- adrenaline_cooldown;
       if (noise_on and noise_recovery_on) {   // Moduł 9, N2: wolniejszy zanik w hałasie
-         road rn <- road closest_to self;
+         road rn <- port_rules ? cur_road : (road closest_to self);
          if (rn != nil) {
             float r <- world.noise_r(rn.noise_db);
             cc <- 1.0 - (1.0 - cc) * r;
@@ -1034,8 +1382,8 @@ species phantom skills: [pedestrian] {
       adrenaline <- adrenaline + vigilance;
 
       where_were_they <- where_are_they;
-      if (adrenaline > 11.5) {
-    	if (empty(fear at_distance 8)) {
+      if (adrenaline > adrenaline_threshold) {
+    	if (port_rules ? empty(fear where ((each.location distance_to location) <= fear_spacing)) : empty(fear at_distance 8)) {
         	create fear {
            		location <- myself.location;
             	transparency <- int(min(255.0, 255.0 * myself.adrenaline / 20.0));
@@ -1045,14 +1393,29 @@ species phantom skills: [pedestrian] {
    		// >>> FEEDBACK: odłóż strach na NAJBLIŻSZYM odcinku ścieżki <<<
    		// To jest "ślad" — odcinek, na którym phantom się przestraszył,
    		// staje się mniej atrakcyjny przy przyszłym wyborze trasy.
-   		road scared_road <- road closest_to self;
-   		if (scared_road != nil) {
-   			scared_road.fear_memory <- scared_road.fear_memory + fear_deposit;
-   			if (individual_fear) {
-   				my_fear[scared_road] <- ((my_fear contains_key scared_road) ? my_fear[scared_road] : 0.0) + fear_deposit;
+   		road scared_road <- port_rules ? cur_road : (road closest_to self);
+   		if (scared_road != nil and (fear_deposit_mode != "episode" or !in_fear)) {
+   			list<road> scared <- [scared_road];
+   			if (fear_target = "junction") {
+   				point pa <- first(scared_road.shape.points);
+   				point pb <- last(scared_road.shape.points);
+   				point nd <- ((pa distance_to location) <= (pb distance_to location)) ? pa : pb;
+   				list<road> inc <- port_rules ? remove_duplicates(net_adj[(pa distance_to location) <= (pb distance_to location) ? scared_road.na : scared_road.nb] collect net_roads[each]) : road where ((first(each.shape.points) distance_to nd) < 0.001 or (last(each.shape.points) distance_to nd) < 0.001);
+   				if (length(inc) >= 3 and (nd distance_to location) <= fear_junction_m) {
+   					scared <- [scared_road] + (inc - scared_road);
+   				}
+   			}
+   			loop sr over: scared {
+   				sr.fear_memory <- sr.fear_memory + fear_deposit;
+   				if (individual_fear) {
+   					my_fear[sr] <- ((my_fear contains_key sr) ? my_fear[sr] : 0.0) + fear_deposit;
+   				}
    			}
    		}
    		// <<< FEEDBACK
+   		in_fear <- true;
+   	} else {
+   		in_fear <- false;
    	}
    	total_adrenaline <- total_adrenaline + adrenaline;
         total_cortisol   <- total_cortisol   + cortisol;
@@ -1182,6 +1545,8 @@ species phantom skills: [pedestrian] {
 		road e <- nil;
 		if (path_space) {
 			e <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : nil;
+		} else if (port_rules) {
+			e <- cur_road;
 		} else if (current_edge != nil) {
 			e <- road(current_edge);
 			if (e = nil) { e <- road closest_to self; }
@@ -1211,6 +1576,13 @@ species phantom skills: [pedestrian] {
 					location <- world.core_fix(self, start, r);
 				}
 				if (location != start) { heading <- start towards location; }   // walk nie ustawia heading
+				if (port_rules) {
+					road wr <- (current_waypoint != nil and roads_waypoints contains_key current_waypoint) ? road(roads_waypoints[current_waypoint]) : nil;
+					if (wr != nil) { cur_road <- wr; }
+				}
+			} else if (port_rules) {
+				if ((target distance_to location) < 1) { do net_target([]); }
+				else { do net_goto(individual_fear ? my_w : road_w, false); }
 			} else {
 				if ((target distance_to location)<1) {
 					target <- world.random_target();
@@ -1229,10 +1601,10 @@ species phantom skills: [pedestrian] {
 	// <<< FEEDBACK
 
 	aspect hall {
-    	draw public_perception_geometry color: blend(#brown, #blue, 0.3) ;
+    	draw (port_rules ? (circle(public, location) masked_by obstacle) : public_perception_geometry) color: blend(#brown, #blue, 0.3) ;
 	}
 	aspect hall2 {
-    	draw social_perception_geometry color: blend(#brown, #blue, 0.8) ;
+    	draw (port_rules ? (circle(social, location) masked_by obstacle) : social_perception_geometry) color: blend(#brown, #blue, 0.8) ;
 	}
 	aspect default {
 		if (path_space) { draw triangle(2.0) rotate: heading + 90 color: #blue; }
@@ -1242,6 +1614,12 @@ species phantom skills: [pedestrian] {
 
 species road skills: [pedestrian_road] {
     rgb color <- rgb(0,0,0) ;
+    int net_id <- -1;        // port_rules: numer odcinka, węzły końcowe, punkty, długość narastająco
+    int na <- -1;
+    int nb <- -1;
+    list<point> seg <- [];
+    list<float> cum <- [];
+    float len <- 0.0;
     string bike_tag <- "";   // Z12: atrybut bicycle (tylko przy bike_paths_only)
     float width_m <- 0.0;    // Z14: atrybut width z SHP (0 = brak, wtedy path_width_m)
     float half_width <- 0.0;
@@ -1285,6 +1663,12 @@ experiment Hall  type: gui {
 	parameter "Boty na grafie bez wag strachu" var: bots_plain_graph;
 	parameter "Osobna pamięć strachu phantomów" var: individual_fear;
 	parameter "Prędkość po długości (wagi tylko do trasy)" var: move_by_length;
+	parameter "Reguły jak w Pythonie (false = dawny GAML)" var: port_rules;
+	parameter "Tylko największa składowa sieci" var: largest_component;
+	parameter "Próg adrenaliny" var: adrenaline_threshold;
+	parameter "Gdzie odkładać strach" var: fear_target;
+	parameter "Zasięg skrzyżowania dla depozytu (m)" var: fear_junction_m;
+	parameter "Depozyt strachu: co cykl / raz na epizod" var: fear_deposit_mode;
 	// <<< FEEDBACK
 	// >>> PROFILE WIEKU <<<
 	parameter "Prędkość phantoma (km/h)" var: phantom_speed_kmh category: "Populacja";
