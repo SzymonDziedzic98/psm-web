@@ -2389,6 +2389,8 @@ class Phantom(Mover):
             self.gaze = self.heading
         else:
             d = (self.heading - self.gaze + math.pi) % (2 * math.pi) - math.pi
+            if d > math.pi - 1.75e-9:   # zawrócenie o 180°: zawsze ta sama strona (jak w GAML), nie szum zaokrągleń
+                d = -math.pi
             mx = math.radians(rate) * model.step_s
             self.gaze += max(-mx, min(mx, d))
         amp = float(p["scan_amp_deg"])
