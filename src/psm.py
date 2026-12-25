@@ -300,6 +300,14 @@ VISIT_SUN_15 = [(7.188, 7.825, 16.192, 16.829), (6.54, 7.112, 17.092, 17.665), (
                 (6.666, 7.222, 18.028, 18.583), (6.517, 7.125, 16.1, 16.707), (7.151, 7.812, 15.753, 16.414)]
 
 
+def sum(values, start=0):   # noqa: A001
+    """Zwykła suma po kolei. Wbudowana sum() od Pythona 3.12 koryguje zaokrąglenia, przez co simplify_roads układała
+    ścieżki w innej kolejności i sieć parku zależała od wersji Pythona (25.12.2026). Wynik jak w Pythonie 3.11."""
+    for v in values:
+        start = start + v
+    return start
+
+
 def _visit_dark(t, d, month):
     dw, sr, ss, dk = VISIT_SUN_15[(int(month) - 1) % 12]
     if sr <= t <= ss:
