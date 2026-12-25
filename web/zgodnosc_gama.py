@@ -44,8 +44,17 @@ CASES = {
 PARKI = os.path.join(HERE, "parki")
 
 
+# dwie zamknięte pętle o przeciwnych kierunkach obiegu, każda z jednym węzłem (jak pętla w Parku Szczytnickim)
+PETLE = ([[(0.0, 0.0), (60.0, 0.0)], [(60.0, 0.0), (120.0, 0.0)], [(60.0, 0.0), (60.0, 60.0)],
+          [(0.0, 0.0), (-20.0, 15.0), (-45.0, 0.0), (-20.0, -10.0), (0.0, 0.0)],
+          [(120.0, 0.0), (140.0, 20.0), (170.0, 5.0), (140.0, -15.0), (120.0, 0.0)]],
+         [[[(-30.0, -2.0), (-26.0, -2.0), (-26.0, 2.0), (-30.0, 2.0), (-30.0, -2.0)]]], None)
+
+
 def case(name):
     """-> (parametry, wejście)"""
+    if name == "petle":
+        return dict(planting="none", bot_nb=20, phantom_nb=3, fear_scope="individual"), PETLE
     if not name.startswith("park:"):
         return dict(CASES[name]), None
     import udi_experiments as ue
@@ -163,4 +172,4 @@ def main(gama, out, names, cycles=int(os.environ.get("CYCLES", 10000)), seed=7):
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(__doc__)
-    sys.exit(1 if main(sys.argv[1], sys.argv[2], sys.argv[3:] or list(CASES)) else 0)
+    sys.exit(1 if main(sys.argv[1], sys.argv[2], sys.argv[3:] or list(CASES) + ["petle"]) else 0)

@@ -90,6 +90,12 @@ global {
 			loop q over: shape.points {
 				if (empty(seg) or (last(seg) distance_to q) > 1e-9) { seg << q; }
 			}
+			// zamknięta pętla: GAMA przy wczytaniu SHP ustala własny kierunek obiegu, pole ccw przywraca kierunek z portu
+			if (length(seg) > 3 and (first(seg) distance_to last(seg)) < 1e-9 and shape.attributes contains_key "ccw") {
+				float ar <- 0.0;
+				loop i from: 1 to: length(seg) - 1 { ar <- ar + seg[i - 1].x * seg[i].y - seg[i].x * seg[i - 1].y; }
+				if ((ar < 0.0) != (int(shape get "ccw") = 1)) { seg <- reverse(seg); }   // oś y w GAMA idzie w dół
+			}
 			cum <- [0.0];
 			loop i from: 1 to: length(seg) - 1 { cum << last(cum) + (seg[i - 1] distance_to seg[i]); }
 			len <- last(cum);
