@@ -38,6 +38,7 @@ import heapq
 import io
 import json
 import math
+import os
 import random
 import struct
 import sys
@@ -282,6 +283,11 @@ DEFAULTS = {
     "visit_social_tol_mu": 0.5,
     "visit_social_tol_sd": 0.05,
     "visit_social_m_min": 0.05,
+    # Ruch z pliku (decyzja S 24.12.2026: wspólny ruch ludzi SIPD i PSM). Położenia osób w parku pochodzą z zapisu innego
+    # modelu (web/tracks_from_sipd.py), PSM liczy na nich tylko stres; żadna reguła stresu się nie zmienia.
+    "track_on": False,             # False = boty z reguł PSM, jak dotąd
+    "track_file": "",              # zapis położeń (format: class Tracks)
+    "track_observers": "file",     # "file": phantomy to osoby z zapisu; "model": phantomy chodzą po swojemu wśród osób z zapisu
 }
 # Moduł 5c (W-r): udział starszych wśród spacerowiczów wg parku (spis 2021 + GUS BCL 2023;
 # skrypt doktorat/profile_agentow/wejscia_5c_wdrozenie/tabele_wejsciowe_5c.py), te same liczby co w SIPD
@@ -460,6 +466,7 @@ def visit_counts(p):
             "share_older": s_old, "older_pool_share": old_sh}
 
 CHOICES = {
+    "track_observers": ["file", "model"],
     "bot_graph": ["weighted", "plain"],
     "fear_scope": ["shared", "individual"],
     "fear_target": ["edge", "junction"],
@@ -667,7 +674,8 @@ RESTART_KEYS = {"bot_nb", "phantom_nb", "bot_speed_kmh", "bot_speed_sd", "phanto
                 "visit_social_on", "visit_social_tol_mu", "visit_social_tol_sd", "visit_social_m_min",
                 "visit_air_on", "visit_air_file", "visit_air_mode", "visit_air_class", "noise_on", "noise_default_db",
                 "noise_l0", "noise_beta_path", "noise_bots_avoid", "att_stop_on", "att_stop_p", "att_stop_min_s", "att_stop_max_s",
-                "route_sun_on", "route_sun_beta", "route_sun_tree_rho", "route_sun_bots", "path_shade_default"}
+                "route_sun_on", "route_sun_beta", "route_sun_tree_rho", "route_sun_bots", "path_shade_default",
+                "track_on", "track_file", "track_observers"}
 
 
 def resolved_params(params=None):
@@ -690,7 +698,23 @@ def resolved_params(params=None):
         raise ValueError("bot_older_share + bot_run_share + bot_bike_share nie może przekraczać 1")
     if not 0 <= int(p["rear_zones"]) <= 4:
         raise ValueError("rear_zones musi być w zakresie 0–4")
+    if p["track_on"]:
+        _check_track_params(p)
     return p
+
+
+def _check_track_params(p):
+    """Ruch z pliku: ustawienia, które nie miałyby wtedy żadnego działania, są błędem, a nie cichym pominięciem."""
+    if not p["track_file"]:
+        raise ValueError("track_on wymaga track_file (zapis z web/tracks_from_sipd.py)")
+    bad = [k for k in ("bot_older_share", "bot_run_share", "bot_bike_share", "bike_paths_only", "bot_group_on", "sex_on",
+                       "path_space", "att_stop_on") if p[k]]
+    if p["bot_count_mode"] != "fixed":
+        bad.append("bot_count_mode")
+    if p["track_observers"] == "file":       # trasa phantoma jest zapisana, więc wagi tras nie mają na co wpływać
+        bad += [k for k in ("aversion_strength", "route_sun_on") if p[k]]
+    if bad:
+        raise ValueError("track_on: ruch pochodzi z pliku, wyłącz (0 / False / fixed): " + ", ".join(bad))
 
 
 # ---------------------------------------------------------------------------
@@ -2274,11 +2298,128 @@ class Mover:
         self.odo += start - remaining
 
 
+class TrackPerson:
+    """Osoba z zapisu ruchu: bodziec dla phantomów, jak bot, ale bez własnych reguł ruchu."""
+    __slots__ = ("id", "loc", "heading", "kind", "zf", "sex", "lead", "followers", "present", "known", "moving", "outside")
+
+    def __init__(self, i):
+        self.id = i
+        self.loc = (0.0, 0.0)
+        self.heading = 0.0
+        self.kind, self.zf, self.sex, self.lead, self.followers = "walk", 1.0, None, None, []
+        self.present = False        # jest w parku w tym cyklu
+        self.known = False          # był w parku w poprzednim cyklu (wejście do parku nie jest skokiem strefy)
+        self.moving = False         # idzie ścieżką parku (False = siedzi, stoi albo jest poza siecią)
+        self.outside = False        # idzie poza siecią ścieżek parku
+
+
+class Tracks:
+    """Zapis ruchu osób z innego modelu. Plik tekstowy, ten sam dla Pythona i GAMA:
+      wiersz 1: psm-ruch;1;krok zapisu [s];liczba osób;liczba klatek;xmin;ymin;xmax;ymax (obrys sieci ścieżek w układzie pliku)
+      dalej jedna klatka na wiersz: "id x y ruch" rozdzielone średnikami (ruch: 1 idzie, 0 siedzi lub stoi,
+      2 idzie poza siecią ścieżek, np. ulicą obok parku: bodziec, ale nie phantom); "-" = nikogo.
+    Między klatkami położenie jest interpolowane liniowo. Osoba bez następnej klatki czeka w ostatnim miejscu do końca klatki.
+    Phantomy (track_observers = "file"): osoba o najniższym numerze, która idzie i nie ma jeszcze phantoma; gdy wyjdzie
+    z parku albo na ulicę, phantom przechodzi na następną i zaczyna od initial_level. Numery w pliku są losowe, więc to losowa próba."""
+
+    def __init__(self, path, net, step_s, cycles):
+        with open(path, encoding="utf-8") as f:
+            self.lines = f.read().split("\n")
+        h = self.lines[0].split(";")
+        if h[0] != "psm-ruch" or h[1] != "1":
+            raise ValueError("%s: to nie jest zapis ruchu psm-ruch w wersji 1" % path)
+        self.frame_s, self.n, self.frames = float(h[2]), int(h[3]), int(h[4])
+        x0, y0, x1, y1 = map(float, h[5:9])
+        pts = [q for e in net.active for q in e.pts]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        if abs((max(xs) - min(xs)) - (x1 - x0)) > 0.5 or abs((max(ys) - min(ys)) - (y1 - y0)) > 0.5:
+            raise ValueError("%s: zapis ruchu powstał na innej sieci ścieżek (obrys się nie zgadza)" % path)
+        if (cycles - 1) * step_s > (self.frames - 1) * self.frame_s + 1e-6:
+            raise ValueError("%s: zapis ma %.0f s, a przebieg trwa %.0f s" % (path, (self.frames - 1) * self.frame_s, cycles * step_s))
+        self.dx, self.dy = min(xs) - x0, min(ys) - y0
+        self.step_s = step_s
+        self.i = -1
+        self.a = self.b = {}
+        self.grid = {}              # siatka odcinków sieci: na którym odcinku stoi phantom
+        for e in net.active:
+            for q, r in zip(e.pts, e.pts[1:]):
+                for cx in range(int(min(q[0], r[0]) // 20), int(max(q[0], r[0]) // 20) + 1):
+                    for cy in range(int(min(q[1], r[1]) // 20), int(max(q[1], r[1]) // 20) + 1):
+                        self.grid.setdefault((cx, cy), []).append((e, q, r))
+
+    def frame(self, i):
+        out = {}
+        line = self.lines[i + 1].strip()
+        if line != "-":
+            for rec in line.split(";"):
+                k, x, y, m = rec.split(" ")
+                out[int(k)] = (float(x) + self.dx, float(y) + self.dy, m)
+        return out
+
+    def nearest_edge(self, p):
+        cx, cy = int(p[0] // 20), int(p[1] // 20)
+        best = None
+        for k in (1, 3):
+            for i in range(cx - k, cx + k + 1):
+                for j in range(cy - k, cy + k + 1):
+                    for e, q, r in self.grid.get((i, j), ()):
+                        d = _point_seg_dist(p, q, r)
+                        if best is None or d < best[0]:
+                            best = (d, e)
+            if best is not None:
+                return best[1]
+        raise ValueError("osoba z zapisu ruchu jest dalej niż 60 m od sieci ścieżek: %s" % (p,))
+
+    def place(self, model):
+        """Położenia wszystkich osób w bieżącym cyklu (jak reflex track_place w GAML)."""
+        x = model.cycle * self.step_s / self.frame_s + 1e-9
+        i = int(x)
+        f = x - i
+        if i != self.i:
+            self.a = self.b if self.i >= 0 and i == self.i + 1 else self.frame(i)
+            self.b = self.frame(i + 1) if i + 1 < self.frames else self.a
+            self.i = i
+        for o in model.bots:
+            o.known = o.present
+            q = self.a.get(o.id)
+            o.present = q is not None
+            if q is not None:
+                r = self.b.get(o.id, q)
+                o.loc = (q[0] + f * (r[0] - q[0]), q[1] + f * (r[1] - q[1]))
+                o.moving, o.outside = q[2] == "1", q[2] == "2"
+                if dist(q, r) > 1e-9:
+                    o.heading = math.atan2(r[1] - q[1], r[0] - q[0])
+        if model.p["track_observers"] == "file":
+            self.observe(model)
+
+    def observe(self, model):
+        P = model.bots
+        for ph in model.phantoms:
+            if ph.track_id is not None and (not P[ph.track_id].present or P[ph.track_id].outside):
+                ph.track_id = None
+        taken = {ph.track_id for ph in model.phantoms}
+        for ph in model.phantoms:
+            if ph.track_id is None:
+                free = [o for o in P if o.present and not o.outside and o.id not in taken]
+                o = next((o for o in free if o.moving), free[0] if free else None)
+                if o is None:
+                    continue        # w parku nie ma nikogo wolnego: phantom czeka
+                ph.track_id = o.id
+                taken.add(o.id)
+                ph.where_were_they, ph.mem_level, ph.gaze = [], None, None
+                ph.in_fear = False
+                ph.vigilance = ph.adrenaline = ph.cortisol = float(model.p["initial_level"])
+            else:
+                ph.odo += dist(ph.loc, P[ph.track_id].loc)
+            o = P[ph.track_id]
+            ph.loc, ph.heading, ph.edge = o.loc, o.heading, self.nearest_edge(o.loc)
+
+
 class Phantom(Mover):
     __slots__ = ("vigilance", "adrenaline", "cortisol", "total_adrenaline", "total_cortisol",
                  "total_vigilance", "where_are_they", "where_were_they", "fear_events", "fear", "weights",
                  "gaze", "look", "scan_phase", "mem_level", "mem_cycle", "jumps", "zself", "cgain", "dark_f", "company",
-                 "in_fear")
+                 "track_id", "in_fear")
 
     def __init__(self, net, rng, speed, level):
         Mover.__init__(self, net, rng, speed)
@@ -2304,6 +2445,7 @@ class Phantom(Mover):
         self.zself = 1.0        # płeć: mnożnik stref phantoma (kobieta: phantom_female_zone_factor)
         self.cgain = 1.0        # płeć: mnożnik cortisol_gain
         self.dark_f = 1.0       # płeć: mnożnik stref wobec bota w ciemności
+        self.track_id = None    # ruch z pliku: numer osoby, którą jest phantom (None = żadna)
 
     def route_weights(self, model):
         # phantom: wspólny graf albo własne wagi z własnej pamięci strachu (fear_scope = "individual")
@@ -2434,9 +2576,17 @@ class Phantom(Mover):
         if model.cone_half is not None:
             self.update_gaze(model)
         zs = self.zself
-        self.where_are_they = [self.distance_number(model, b.loc, b.zf * zs) for b in model.bots]
+        if model.tracks is None:
+            self.where_are_they = [self.distance_number(model, b.loc, b.zf * zs) for b in model.bots]
+        else:                       # ruch z pliku: tylko osoby w parku, bez samego siebie
+            self.where_are_they = [self.distance_number(model, b.loc, b.zf * zs) if b.present and b.id != self.track_id else 0
+                                   for b in model.bots]
         if float(p["memory_s"]) > 0:
             self.remember(model)
+        if model.tracks is not None and self.where_were_they:
+            for b in model.bots:    # wejście do parku to nie zbliżenie: pierwszy cykl osoby bez skoku strefy
+                if not b.known:
+                    self.where_were_they[b.id] = self.where_are_they[b.id]
         cc, ac = p["cortisol_cooldown"], p["adrenaline_cooldown"]
         if model.edge_L is not None and p["noise_on"] and p["noise_recovery_on"]:   # Moduł 9, N2: wolniejszy zanik w hałasie
             r = model.noise_r(model.edge_L[self.edge.id])
@@ -2817,7 +2967,12 @@ class Model:
         self.history = []   # (cycle, adrenaline, cortisol, vigilance) phantoma 0
         kmh = 1000.0 / 3600.0
         self.bots = []
-        for _ in range(int(p["bot_nb"])):
+        self.tracks = None
+        if p["track_on"]:           # ruch z pliku: osoby z zapisu zamiast botów (nic się nie losuje)
+            self.tracks = Tracks(p["track_file"], self.net, self.step_s, int(p["end_cycle"]))
+            self.bots = [TrackPerson(i) for i in range(self.tracks.n)]
+            p["bot_nb"] = self.tracks.n
+        for _ in range(0 if p["track_on"] else int(p["bot_nb"])):
             sp = float(p["bot_speed_kmh"]) * kmh + self.rng.gauss(0.0, float(p["bot_speed_sd"]))
             self.bots.append(Mover(self.net, self.rng, max(0.0, sp)))
         self.phantoms = [Phantom(self.net, self.rng, float(p["phantom_speed_kmh"]) * kmh, float(p["initial_level"]))
@@ -3216,7 +3371,9 @@ class Model:
         if self.cycle == int(p["end_cycle"]) - 1:
             self.save_results()
         stops = self.env_rng is not None
-        for b in self.bots:
+        if self.tracks is not None:
+            self.tracks.place(self)
+        for b in self.bots if self.tracks is None else ():
             if b.lead is not None:            # grupy: członek idzie z liderem
                 continue
             if stops and b.stop_left > 0:     # Moduł 9, R3: postój przy atraktorze
@@ -3227,8 +3384,13 @@ class Model:
                 self.env_stop_check(b)
             for f in b.followers:
                 f.follow(b)
+        from_file = self.tracks is not None and p["track_observers"] == "file"
         for ph in self.phantoms:
+            if from_file and ph.track_id is None:
+                continue
             ph.update_psychophysiology(self)
+            if from_file:                     # ruch z pliku: położenie ustawia Tracks.place
+                continue
             if stops and ph.stop_left > 0:
                 ph.stop_left -= 1
                 continue
@@ -3383,7 +3545,8 @@ class Model:
         p = self.p
         return json.dumps({
             "cycle": self.cycle, "finished": self.finished,
-            "bots": [[r(b.loc[0]), r(b.loc[1]), round(b.heading, 2)] for b in self.bots],
+            "bots": [[r(b.loc[0]), r(b.loc[1]), round(b.heading, 2)] for b in self.bots
+                     if self.tracks is None or b.present],
             "phantoms": [[r(ph.loc[0]), r(ph.loc[1]), round(ph.heading, 2)] for ph in self.phantoms],
             "zones": [p["intimate"], p["personal"], p["social"], p["public"]],
             "zone_polys": [self._zone_polys(ph.loc) for ph in self.phantoms],
@@ -4695,6 +4858,80 @@ def test_company_lowers_stress_with_bots():
     b = Model({"end_cycle": 1500, "bot_nb": 30, "company_on": True, "company_strength": 0.5}, seed=2).run()
     ta, tb = a.phantoms[0].total_vigilance, b.phantoms[0].total_vigilance
     assert tb <= ta and b.phantoms[0].company >= 0
+
+
+def _track_file(frames, n, frame_s=1.5, bbox=None):
+    """Zapis ruchu na sieci _square_net; frames: lista {id: (x, y, ruch)}."""
+    import tempfile
+    net = Network(_square_net())
+    pts = [q for e in net.active for q in e.pts]
+    bbox = bbox or (min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts), max(q[1] for q in pts))
+    f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8")
+    f.write("psm-ruch;1;%s;%d;%d;%s\n" % (frame_s, n, len(frames), ";".join(map(str, bbox))))
+    f.write("\n".join(";".join("%d %.3f %.3f %d" % ((k,) + tuple(v)) for k, v in sorted(q.items())) or "-" for q in frames) + "\n")
+    f.close()
+    return f.name
+
+
+def _track_model(frames, n, cycles, params=None, **kw):
+    path = _track_file(frames, n, **kw)
+    pp = dict({"track_on": True, "track_file": path, "aversion_strength": 0.0, "phantom_nb": 1, "end_cycle": cycles}, **(params or {}))
+    try:
+        return Model(pp, seed=1, roads=_square_net(), obstacles=[], boundary=[])
+    finally:
+        os.unlink(path)
+
+
+def test_track_positions_and_observer():
+    """Ruch z pliku: interpolacja, phantom = idąca osoba o najniższym numerze, zmiana osoby po jej wyjściu z parku."""
+    fr = [{0: (0, 0, 0), 1: (0, 0, 1), 2: (90, 0, 1)}, {0: (0, 0, 0), 1: (3, 0, 1), 2: (90, 0, 1)},
+          {0: (0, 0, 0), 2: (90, 0, 1)}, {0: (0, 0, 0), 2: (90, 0, 1)}]
+    m = _track_model(fr, 3, 14)
+    ph = m.phantoms[0]
+    m.step()
+    assert ph.track_id == 1 and dist(ph.loc, (0.0, 0.0)) < 1e-6 and len(m.bots) == 3
+    m.step()
+    assert abs(ph.loc[0] - 0.6) < 1e-6 and abs(ph.odo - 0.6) < 1e-6
+    ph.adrenaline = 9.0
+    while m.cycle < 11:
+        m.step()
+    assert ph.track_id == 2 and abs(ph.loc[0] - 90.0) < 1e-6 and ph.adrenaline < 1.0   # nowa osoba od initial_level
+
+
+def test_track_entry_is_not_a_jump():
+    """Osoba, która wchodzi do parku obok phantoma, nie daje skoku; jej dalsze zbliżenie już tak."""
+    fr = [{0: (0, 0, 1)}, {0: (0, 0, 1), 1: (10, 0, 1)}, {0: (0, 0, 1), 1: (3, 0, 1)}, {0: (0, 0, 1), 1: (3, 0, 1)}]
+    m = _track_model(fr, 2, 14)
+    ph = m.phantoms[0]
+    v = []
+    while m.step():
+        v.append(ph.vigilance)
+    assert v[5] == 0.0 and ph.where_are_they[0] == 0          # wejście w strefie społecznej; sam siebie nie widzi
+    assert abs(sum(v) - 0.01) < 1e-9                           # jeden skok społeczna -> osobista: 1² − 0,99
+
+
+def test_track_outside_people_are_only_stimuli():
+    """Osoba idąca ulicą obok parku (ruch 2) jest bodźcem, ale nie phantomem."""
+    fr = [{0: (0, -90, 2), 1: (0, 0, 1)}, {0: (0, -3, 2), 1: (0, 0, 1)}, {0: (0, -3, 2), 1: (0, -10, 2)}, {0: (0, -3, 2)}]
+    m = _track_model(fr, 2, 14)
+    ph = m.phantoms[0]
+    for _ in range(10):
+        m.step()
+    assert ph.track_id == 1 and ph.total_vigilance > 3.0
+    m.step()
+    assert ph.track_id is None
+
+
+def test_track_model_observers_and_errors():
+    fr = [{0: (0, 0, 1)}] * 3
+    m = _track_model(fr, 1, 10, {"track_observers": "model", "aversion_strength": 5.0}).run()
+    assert m.phantoms[0].track_id is None and m.phantoms[0].odo > 0
+    for bad, kw in (({"aversion_strength": 5.0}, {}), ({"sex_on": True}, {}), ({"end_cycle": 100}, {}), ({}, {"bbox": (0, 0, 7, 7)})):
+        try:
+            _track_model(fr, 1, 10, bad, **kw)
+        except ValueError:
+            continue
+        raise AssertionError("brak błędu: %s %s" % (bad, kw))
 
 
 def test_bot_groups_off_and_on():

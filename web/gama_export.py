@@ -96,7 +96,9 @@ SAME_NAME = [("end_cycle", "int"), ("phantom_speed_kmh", "float"), ("bot_speed_k
              ("bot_child_share", "float"), ("bot_child_speed_factor", "float"), ("child_zone_factor", "float"),
              ("sex_on", "bool"), ("bot_female_share", "float"), ("male_zone_factor", "float"), ("phantom_sex", "string"),
              ("phantom_female_zone_factor", "float"), ("phantom_female_cortisol_gain", "float"),
-             ("dark_female_factor", "float"), ("speed_factor_female", "float"), ("speed_factor_female_older", "float")]
+             ("dark_female_factor", "float"), ("speed_factor_female", "float"), ("speed_factor_female_older", "float"),
+             # ruch z pliku: zapis położeń osób (build kopiuje plik obok modelu)
+             ("track_on", "bool"), ("track_file", "string"), ("track_observers", "string")]
 
 # parametry, które zapisuje geometria w SHP, i te, których GAML nie ma
 IN_SHP = ("park", "park_seed", "park_width", "park_height", "park_bushes", "planting", "planting_seed", "bush_area_total",
@@ -318,6 +320,11 @@ def build(model, p, gaml_src):
     edges = model.net.active if p.get("largest_component", True) else model.net.edges
     roads = [list(e.pts) for e in edges]
     polys = [list(r) for r in model.obstacles.polygons]
+    tracks = None
+    if p.get("track_on"):                            # ruch z pliku: zapis położeń trafia do paczki
+        with open(p["track_file"], "rb") as f:
+            tracks = f.read()
+        p = dict(p, track_file="@TRACK@")
     gaml, report = gaml_copy(gaml_src, p, "@ROADS@", "@OBST@")
     env = None
     if getattr(model, "edge_L", None) is not None:   # Moduł 9: hałas i atraktory odcinków do pól SHP
@@ -327,14 +334,16 @@ def build(model, p, gaml_src):
         base_env = env or [(float(model.p["noise_default_db"]), 0) for _e in edges]
         env = [t + tuple(sl[e.id]) for t, e in zip(base_env, edges)]
     shp = shp_files("park", roads, polys, env)
-    h = hashlib.sha256(gaml.encode() + b"".join(shp[k] for k in sorted(shp))).hexdigest()[:8]
+    h = hashlib.sha256(gaml.encode() + b"".join(shp[k] for k in sorted(shp)) + (tracks or b"")).hexdigest()[:8]
     base = "park_" + h
     res = "results/summary_%s.csv" % h
     gaml = gaml.replace("@ROADS@", base + "_sciezki.shp").replace("@OBST@", base + "_krzaki.shp")
     gaml, n = re.subn(r'to: "results/summary\.csv"', 'to: "%s"' % res, gaml)
     if n != 1:
         raise ValueError("GAML: nie znaleziono pliku wyników results/summary.csv")
-    files = {"model_%s.gaml" % h: gaml}
+    files = {"model_%s.gaml" % h: gaml.replace("@TRACK@", base + "_ruch.txt")}
+    if tracks is not None:
+        files[base + "_ruch.txt"] = tracks
     files.update({base + k[len("park"):]: v for k, v in shp.items()})
     info = {"hash": h, "model_file": "model_%s.gaml" % h, "results": res, "edges": len(roads), "obstacles": len(polys),
             "experiment": EXPERIMENT}

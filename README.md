@@ -157,6 +157,21 @@ w losowym miejscu przekroju ścieżki. Metryki `jumps_1` … `jumps_4` liczą wz
 W GAML kod gatunku `bot` nie może odwoływać się do gatunku `phantom` (nawet przez funkcję globalną), bo GAMA zmienia
 wtedy kolejność wykonywania gatunków i wyniki domyślne; dlatego twardy rdzeń używa globalnej listy `walkers`.
 
+### Ruch ludzi z SIPD (gałąź `feature/ruch-z-pliku`)
+
+`track_on = True` (domyślnie `False`, wtedy wyniki są takie jak dotąd): położenia osób pochodzą z zapisu przebiegu SIPD,
+a PSM liczy na nich tylko stres. Reguły stresu i widoczności się nie zmieniają. Tryb jest w `src/psm.py` i `models/PSM.gaml`
+i czyta ten sam plik; `web/gama_export.py` dołącza go do pakietu.
+
+- Zapis: `SIPD_WEB=../SIPD/web python web/tracks_from_sipd.py PARK.geojson ruch.txt --seed 1` (50 minut, 10 000 cykli PSM).
+  Zapis i przebieg PSM muszą używać tej samej sieci ścieżek; niezgodność obrysu zatrzymuje model.
+- `track_observers = "file"`: phantomy to osoby z zapisu; `"model"`: phantomy chodzą według reguł PSM wśród osób z zapisu.
+- Osoba, która wchodzi do parku, nie wywołuje skoku stresu w pierwszym cyklu. Osoba idąca ulicą obok parku jest bodźcem, ale nie phantomem.
+- Phantom, którego osoba wyszła z parku, przechodzi na następną i zaczyna od `initial_level`.
+- Połączenie jest jednokierunkowe: strach nie zmienia tras, więc `"file"` wymaga `aversion_strength = 0`. Typy botów, grupy, płeć,
+  `path_space`, `att_stop_on` i `bot_count_mode` trzeba zostawić wyłączone (inaczej błąd).
+- `track_log` (tylko GAML) zapisuje phantomy cykl po cyklu do porównania z Pythonem.
+
 ## Dane wejściowe
 
 Model wczytuje dwa shapefile, podane ścieżką względną do pliku `.gaml`, więc muszą leżeć w `models/` obok modelu:
