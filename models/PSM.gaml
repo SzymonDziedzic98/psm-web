@@ -73,6 +73,9 @@ global {
 	bool largest_component <- true;    // agenci tylko na największej składowej sieci (jak w porcie)
 	string replay_file <- "";          // test zgodności: położenia, prędkości i cele agentów z pliku (web/zgodnosc_gama.py)
 	list<string> replay_lines <- [];
+	// sumy na odcinek jak edge_stats w porcie: cykle phantomów, adrenalina, czujność, cykle lęku; "" = bez zapisu.
+	// Plik dopisywany na końcu przebiegu (cykl end_cycle - 1); edge = numer odcinka w SHP. Wymaga port_rules.
+	string edge_stats_file <- "";
 	list<road> net_roads <- [];        // odcinki wg net_id
 	list<point> net_nodes <- [];
 	list<list<int>> net_adj <- [];     // węzeł -> odcinki
@@ -910,6 +913,20 @@ global {
 	}
 	// <<< FEEDBACK
 
+	action save_edge_stats {
+		loop e over: net_roads {
+			// nagłówek CSV bierze się z nazw zmiennych (GAMA pomija tu listę header)
+			int edge <- e.net_id;
+			float length_m <- e.len;
+			int phantom_cycles <- e.st_cycles;
+			float sum_adrenaline <- e.st_adrenaline;
+			float sum_vigilance <- e.st_vigilance;
+			int fear_cycles <- e.st_fear;
+			save [seed, edge, length_m, phantom_cycles, sum_adrenaline, sum_vigilance, fear_cycles]
+				rewrite: false to: edge_stats_file;
+		}
+	}
+
     reflex save_results when: cycle = end_cycle - 1 {
     ask phantom {
         save [
@@ -1304,6 +1321,13 @@ species phantom parent: net_mover {
    	total_adrenaline <- total_adrenaline + adrenaline;
         total_cortisol   <- total_cortisol   + cortisol;
         total_vigilance  <- total_vigilance  + vigilance;
+        if (edge_stats_file != "" and cur_road != nil) {
+        	cur_road.st_cycles <- cur_road.st_cycles + 1;
+        	cur_road.st_adrenaline <- cur_road.st_adrenaline + adrenaline;
+        	cur_road.st_vigilance <- cur_road.st_vigilance + vigilance;
+        	if (in_fear) { cur_road.st_fear <- cur_road.st_fear + 1; }
+        	if (cycle = end_cycle - 1 and self = last(phantom)) { ask world { do save_edge_stats; } }
+        }
 }
 
    int distance_number(geometry loc) {
@@ -1496,6 +1520,10 @@ species road skills: [pedestrian_road] {
     list<point> seg <- [];
     list<float> cum <- [];
     float len <- 0.0;
+    int st_cycles <- 0;      // edge_stats_file: cykle phantomów na odcinku, sumy adrenaliny i czujności, cykle lęku
+    float st_adrenaline <- 0.0;
+    float st_vigilance <- 0.0;
+    int st_fear <- 0;
     string bike_tag <- "";   // Z12: atrybut bicycle (tylko przy bike_paths_only)
     float width_m <- 0.0;    // Z14: atrybut width z SHP (0 = brak, wtedy path_width_m)
     float half_width <- 0.0;

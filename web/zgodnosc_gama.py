@@ -121,6 +121,21 @@ def record(params, seed, cycles, inputs=None):
     return m, [h + ";" + ",".join(goals[id(a)] + ["0:0.0"] * 50) + ph for h, a, ph in zip(head, agents, phase)]
 
 
+def edge_diff(m, path):
+    """Sumy na odcinek (edge_stats) z GAMA i z portu -> największa różnica względna (inf = brak pliku lub odcinków)."""
+    if not os.path.exists(path):
+        return float("inf")
+    with open(path, encoding="utf-8") as f:
+        g = {int(float(r["edge"])): r for r in csv.DictReader(f)}
+    if len(g) != len(m.net.active):
+        return float("inf")
+    worst = 0.0
+    for i, e in enumerate(m.net.active):
+        for q, a in zip(("phantom_cycles", "sum_adrenaline", "sum_vigilance", "fear_cycles"), m.edge_stats[e.id]):
+            worst = max(worst, abs(a - float(g[i][q])) / max(1.0, abs(a)))
+    return worst
+
+
 def main(gama, out, names, cycles=int(os.environ.get("CYCLES", 10000)), seed=7):
     out = os.path.abspath(out)
     os.makedirs(os.path.join(out, "results"), exist_ok=True)
@@ -134,24 +149,27 @@ def main(gama, out, names, cycles=int(os.environ.get("CYCLES", 10000)), seed=7):
         files, _rep, info = ge.build(m, p, src)
         rf = "replay_%s.txt" % info["hash"]
         model = files[info["model_file"]].replace('string replay_file <- "";', 'string replay_file <- "%s";' % rf)
-        if rf not in model:
-            raise ValueError("GAML: brak replay_file")
+        ef = os.path.join("results", "edges_%s.csv" % info["hash"])
+        model = model.replace('string edge_stats_file <- "";', 'string edge_stats_file <- "%s";' % ef)
+        if rf not in model or ef not in model:
+            raise ValueError("GAML: brak replay_file albo edge_stats_file")
         files[info["model_file"]] = model
         files[rf] = "\n".join(lines) + "\n"
         for fn, data in files.items():
             with open(os.path.join(out, fn), "wb") as f:
                 f.write(data.encode() if isinstance(data, str) else data)
         res = os.path.join(out, info["results"])
-        if os.path.exists(res):
-            os.remove(res)
+        for fn in (res, os.path.join(out, ef)):
+            if os.path.exists(fn):
+                os.remove(fn)
         sims.append((os.path.join(out, info["model_file"]), cycles, res))
-        runs.append((name, m, res, time.time() - t))
+        runs.append((name, m, res, os.path.join(out, ef), time.time() - t))
     t = time.time()
     run_gama(gama, out, sims)
-    print("GAMA: %.0f s, Python: %.0f s" % (time.time() - t, sum(r[3] for r in runs)))
+    print("GAMA: %.0f s, Python: %.0f s" % (time.time() - t, sum(r[4] for r in runs)))
     bad = 0
     rows = [["przypadek", "phantom", "wielkosc", "Python", "GAMA", "roznica_wzgledna"]]
-    for name, m, res, _t in runs:
+    for name, m, res, ef, _t in runs:
         g = ge.read_summary(open(res).read()) if os.path.exists(res) else []
         worst = None
         # summary.csv: w obu programach zapis w cyklu end_cycle - 1, przed krokiem agentów
@@ -161,9 +179,10 @@ def main(gama, out, names, cycles=int(os.environ.get("CYCLES", 10000)), seed=7):
                 d = abs(a - b) / max(1e-12, abs(a))
                 rows.append([name, k, q, repr(a), repr(b), "%.2e" % d])
                 worst = d if worst is None else max(worst, d)
-        ok = worst is not None and len(g) == len(m.phantoms) and worst < 1e-6
+        edges = edge_diff(m, ef)
+        ok = edges < 1e-6 and worst is not None and len(g) == len(m.phantoms) and worst < 1e-6
         bad += not ok
-        print("%-18s %s  największa różnica względna: %s" % (name, "ZGODNE" if ok else "RÓŻNE ", "brak wyniku" if worst is None else "%.1e" % worst))
+        print("%-18s %s  największa różnica względna: %s" % (name, "ZGODNE" if ok else "RÓŻNE ", "brak wyniku" if worst is None else "%.1e, na odcinkach: %.1e" % (worst, edges)))
     with open(os.path.join(out, "zgodnosc.csv"), "w", newline="", encoding="utf-8") as f:
         csv.writer(f).writerows(rows)
     return bad
